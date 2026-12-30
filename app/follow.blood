@@ -1,0 +1,93 @@
+/// Moves the keyboard from control to control, shows where it is, and lets scroll areas follow it.
+/// `ui` can do the first alone, but it also stops at every box that catches the pointer, never scrolls, and shows no ring here.
+namespace starmap_navigator.follow
+
+/// The control that Tab goes to from here, or the one before. At the end it starts again.
+pub fn next<Msg>(w: ui.Scene<Msg>, back: bool) -> ui.Id {
+    let from: Option<u32> = if w.focused().is_none() { .None } else { w.slab.v.decl.find(w.focused()) }
+    let best: Option<u32> = .None
+    let around: Option<u32> = .None
+    for i in 0..w.routing.displayed.tabs.len() {
+        let id = ui.Id { bits: w.routing.displayed.tabs[i].owner.key }
+        if w.control(id).is_none() { continue }
+        let .Some(at) = w.slab.v.decl.find(id) else { continue }
+        if !is_control(w, id, at.to_u64()) { continue }
+        if nearer(at, around, back) { around = .Some(at) }
+        if from is .Some(f) { if (if back { at < f } else { at > f }) && nearer(at, best, back) { best = .Some(at) } }
+    }
+    if (best ?? around ?? ui.NO_NODE) == ui.NO_NODE { ui.Id.none() } else { w.slab.v.decl.id[(best ?? around ?? 0u32).to_u64()] }
+}
+
+priv fn nearer(at: u32, best: Option<u32>, back: bool) -> bool { if best is .Some(b) { if back { at > b } else { at < b } } else { true } }
+
+/// Something to press or to type into, or the map, which has a name. Sheets and title bars only catch the pointer.
+priv fn is_control<Msg>(w: ui.Scene<Msg>, id: ui.Id, i: u64) -> bool {
+    if w.slab.v.decl.msg[i].is_some() || w.field_route(id).is_some() { return true }
+    if w.a11y.node(id) is .Some(n) { n.label_len > 0u32 } else { false }
+}
+
+/// Where the control with the keyboard is in the window.
+@derive(Copy, Eq)
+pub struct Ring { pub at: ui.Rect, pub radius: f32 }
+
+/// After a click there is none, because then the pointer shows the place.
+pub fn ring<Msg>(w: ui.Scene<Msg>) -> Option<Ring> {
+    let id = w.focused()
+    if id.is_none() || !w.focus_visible() { return .None }
+    let .Some(at) = w.slab.v.decl.find(id) else { return .None }
+    let i = at.to_u64()
+    if i >= w.slab.shown.presented.len() { return .None }
+    let r = w.slab.shown.presented[i]
+    let c = w.slab.shown.clip[i]
+    // Only the part that a scroll area shows. Without one, `clip` has no size.
+    let (x, y) = if c.w > 0.0 { (std.f32.max(r.x, c.x), std.f32.max(r.y, c.y)) } else { (r.x, r.y) }
+    let (x2, y2) = if c.w > 0.0 { (std.f32.min(r.x + r.w, c.x + c.w), std.f32.min(r.y + r.h, c.y + c.h)) } else { (r.x + r.w, r.y + r.h) }
+    if x2 - x < 1.0 || y2 - y < 1.0 { return .None }
+    .Some(Ring { at: ui.Rect.new(x, y, x2 - x, y2 - y), radius: w.slab.shown.style[i].radius })
+}
+
+/// The control with the keyboard keeps this much room to the upper and the lower edge, so the next one can already be seen.
+const AIR: f32 = 90.0
+
+/// The scroll area around a control.
+priv fn area_of<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> Option<u64> {
+    if id.is_none() { return .None }
+    let .Some(at) = w.slab.v.decl.find(id) else { return .None }
+    let box = at.to_u64()
+    loop {
+        let up = w.slab.v.decl.parent[box]
+        if up == ui.NO_NODE || up.to_u64() >= box { return .None }
+        box = up.to_u64()
+        if w.slab.v.decl.kind[box] is .Scroll { return .Some(box) }
+    }
+}
+
+priv fn scroll<Msg>(mut w: ui.Scene<Msg>, area: u64, by: f32) -> bool {
+    let id = w.slab.v.decl.id[area]
+    let .Some(range) = w.scroll_range_of(id) else { return false }
+    let now = w.now_ns
+    w.eph.scroll_by(id, by, range.most, now)
+}
+
+/// When the keyboard comes to a scroll area from outside, it begins at the top, or at the end on the way back.
+/// Says whether the area moved. Then `next` has to look again after the next frame.
+pub fn enter<Msg>(mut w: ui.Scene<Msg>, id: ui.Id, back: bool) -> bool {
+    let .Some(area) = area_of(w, id) else { return false }
+    if area_of(w, w.focused()) == .Some(area) { return false }
+    scroll(mut w, area, if back { 100000.0 } else { -100000.0 })
+}
+
+/// Call it after each step. Says whether something moved.
+pub fn follow<Msg>(mut w: ui.Scene<Msg>) -> bool {
+    let id = w.focused()
+    if !w.focus_visible() { return false }
+    let .Some(area) = area_of(w, id) else { return false }
+    let .Some(at) = w.slab.v.decl.find(id) else { return false }
+    if at.to_u64() >= w.slab.shown.presented.len() { return false }
+    let mine = w.slab.shown.presented[at.to_u64()]
+    let view = w.slab.shown.presented[area]
+    // In a low area, half of it is enough.
+    let air = std.f32.max(0.0, std.f32.min(AIR, (view.h - mine.h) * 0.5))
+    let by: f32 = if mine.y + mine.h + air > view.y + view.h { mine.y + mine.h + air - view.y - view.h } else if mine.y - air < view.y { mine.y - air - view.y } else { 0.0 }
+    std.f32.abs(by) >= 1.0 && scroll(mut w, area, by)
+}

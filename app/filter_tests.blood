@@ -1,0 +1,23 @@
+namespace starmap_navigator.filter
+
+test "switches: one, only one, and all again" {
+    let f = Filter {}
+    for g in 0..GROUPS { assert f.fits(g, false, false) }
+    let no_red = f.flip(0)
+    assert !no_red.is_on(0) && no_red.is_on(1) && no_red.flip(0) == f
+    let only_white_dwarfs = no_red.only(4)
+    for g in 0..GROUPS { assert only_white_dwarfs.is_on(g) == (g == 4) }
+}
+
+test "types and planets must both fit" {
+    let f = Filter { planets: true, ..Filter {} }
+    assert f.fits(0, true, false) && !f.fits(0, false, false) && !f.flip(0).fits(0, true, true)
+    let m = Filter { mild: true, ..Filter {} }
+    assert m.fits(0, true, true) && !m.fits(0, true, false)
+}
+
+test "every type belongs to a switch with a name" {
+    let kinds: [starmap_navigator.catalog.Kind] = [.Red, .Orange, .Yellow, .YellowWhite, .White, .BlueWhite, .Giant, .WhiteDwarf, .Brown, .Unknown]
+    let groups: [u64] = [0, 1, 2, 2, 3, 3, 3, 4, 5, 6]
+    for i in 0..kinds.len() { assert group_of(kinds[i]) == groups[i] && !group_name(groups[i]).is_empty() }
+}

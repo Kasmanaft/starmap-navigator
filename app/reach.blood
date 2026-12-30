@@ -1,0 +1,109 @@
+/// What lies near a star, and how far one gets from it with hops. No window needed.
+namespace starmap_navigator.reach
+
+/// How many neighbours the list has.
+pub const NEIGHBOURS: u64 = 10
+
+@derive(Copy)
+pub struct Near { pub star: u64, pub ly: f32, pub same_system: bool }
+
+priv fn sooner(a: Near, b: Near) -> bool {
+    if a.same_system != b.same_system { return a.same_system }
+    a.ly < b.ly || (a.ly == b.ly && a.star < b.star)
+}
+
+/// The nearest objects to `from`. Companions in its system come first.
+/// With `filtered`, only those that the filters let through.
+pub fn neighbours(s: starmap_navigator.App, from: u64, filtered: bool) -> Vec<Near> {
+    let out: Vec<Near> = []
+    let system = s.catalog.stars[from].system
+    for i in 0..s.marks.len() {
+        if i == from { continue }
+        let m = s.marks[i]
+        if filtered && !s.filter.fits(m.group, m.planets, m.mild) { continue }
+        let one = Near { star: i, ly: starmap_navigator.distance(s, from, i), same_system: s.catalog.stars[from].objects_in_system > 1 && s.catalog.stars[i].system == system }
+        if out.len() == NEIGHBOURS && !sooner(one, out[NEIGHBOURS - 1]) { continue }
+        if out.len() == NEIGHBOURS { let _ = out.pop() catch { NotFound { .. } => one } }
+        // Into its place among the few that are left.
+        let at = out.len()
+        out.push(one)
+        while at > 0 && sooner(one, out[at - 1]) {
+            out[at] = out[at - 1]
+            at -= 1
+        }
+        out[at] = one
+    }
+    out
+}
+
+/// The other objects of the same system, the nearest first.
+pub fn companions(s: starmap_navigator.App, from: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if s.catalog.stars[from].objects_in_system < 2 { return out }
+    let near = neighbours(s, from, false)
+    for i in 0..near.len() { if near[i].same_system { out.push(near[i].star) } }
+    out
+}
+
+/// For stars that no hop leads to.
+pub const NEVER: u32 = 0xffffffffu32
+
+pub struct Reach {
+    /// How many hops lead to each star.
+    pub hops: Vec<u32>
+    /// How many stars are new after each hop. The first one is for one hop.
+    pub fresh: Vec<u64>
+    /// All of `fresh` together.
+    pub reached: u64
+    /// How many stars allow a stop, without the one where it starts.
+    pub allowed: u64
+}
+
+/// Some hops in a row, for the legend, and how many stars they add.
+@derive(Copy, Eq, Show)
+pub struct Band { pub first: u64, pub last: u64, pub stars: u64 }
+
+/// All hops in at most `rows` bands of about the same size.
+pub fn bands(fresh: [u64], rows: u64) -> Vec<Band> {
+    let most = fresh.len()
+    let many = std.num.min(most, rows)
+    let out: Vec<Band> = []
+    let first: u64 = 1
+    for i in 1..=many {
+        let last = (most * i + many / 2) / many
+        let stars: u64 = 0
+        for n in first..=last { stars += fresh[n - 1] }
+        out.push(Band { first, last, stars })
+        first = last + 1
+    }
+    out
+}
+
+/// The fewest hops from `a` to every star that allows a stop.
+pub fn spread(at: [math.Vec3], stop: [bool], a: u64, limit: f32) -> Reach {
+    let on: Vec<bool> = stop.to_vec()
+    on[a] = false
+    let r = Reach { hops: Vec.filled(at.len(), NEVER), fresh: [], reached: 0, allowed: 0 }
+    for i in 0..on.len() { if on[i] { r.allowed += 1 } }
+    let g = starmap_navigator.grid.build(at, on, limit)
+    r.hops[a] = 0u32
+    let ring: Vec<u64> = [a]
+    let near: Vec<starmap_navigator.grid.Hop> = []
+    let n: u32 = 0u32
+    while ring.len() > 0 {
+        n += 1u32
+        let next: Vec<u64> = []
+        for i in 0..ring.len() {
+            g.around(at[ring[i]], limit, mut near)
+            for j in 0..near.len() {
+                r.hops[near[j].star] = n
+                next.push(near[j].star)
+                g.remove(near[j].star)
+            }
+        }
+        if next.len() > 0 { r.fresh.push(next.len()) }
+        r.reached += next.len()
+        ring = move next
+    }
+    r
+}

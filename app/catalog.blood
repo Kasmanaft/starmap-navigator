@@ -1,0 +1,349 @@
+/// Reads the three data files and joins them in memory, by the rules in data/README.md.
+/// They are separate files because their licences do not allow one shared file: never save the result.
+/// Columns are found by their header name, never by position.
+namespace starmap_navigator.catalog
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Red, Orange, Yellow, YellowWhite, White, BlueWhite, Giant, WhiteDwarf, Brown, Unknown }
+
+/// A number and where it comes from: "published", or "estimate" and how it was made.
+/// `.None` means "not known", which is never the same as 0.
+pub struct Value { pub n: Option<f64>, pub source: str }
+
+pub struct Star {
+    /// Text, never a number: it would lose digits.
+    pub id: str
+    pub name: str
+    pub other_names: str
+    pub spectral_type: str
+    /// Empty when `spectral_type` is known.
+    pub spectral_type_estimate: str
+    pub kind: Kind
+    pub distance_ly: Option<f64>
+    pub distance_error_ly: Option<f64>
+    /// Light years from the Sun, galactic axes: x towards the Milky Way's centre, z up.
+    pub at: math.Vec3
+    /// The same place in Earth's equatorial axes.
+    pub equatorial: math.Vec3
+    pub temperature: Value
+    pub radius: Value
+    pub mass: Value
+    pub age: Value
+    pub light_output: Option<f64>
+    pub ink: ui.Color
+    pub planets: u32
+    pub mild_planets: u32
+    /// Where its planets are in the list of planets.
+    pub worlds: Vec<u64>
+    pub system: str
+    pub objects_in_system: u32
+    pub brightness: Option<f64>
+    pub colour_index: Option<f64>
+    pub radial_velocity: Option<f64>
+    pub ra_deg: Option<f64>
+    pub dec_deg: Option<f64>
+    pub motion_ra: Option<f64>
+    pub motion_dec: Option<f64>
+    pub notes: str
+}
+
+pub struct Planet {
+    pub name: str
+    pub host_name: str
+    pub star_id: str
+    pub distance_ly: Option<f64>
+    pub year_days: Option<f64>
+    pub orbit_au: Option<f64>
+    pub mass_earth: Option<f64>
+    pub mass_kind: str
+    pub radius_earth: Option<f64>
+    pub energy: Value
+    pub temperature_K: Option<f64>
+    pub small_and_mild: bool
+    pub year_announced: str
+}
+
+pub struct Catalog { pub stars: Vec<Star>, pub planets: Vec<Planet> }
+
+pub enum Error {
+    /// The file is empty.
+    Empty { file: str }
+    MissingColumn { file: str, column: str }
+    /// Broken quotes, or a row with too few or too many cells.
+    BadRow { file: str, row: u64 }
+    /// A cell that should be a number or a place but isn't.
+    BadCell { file: str, row: u64, column: str }
+}
+
+/// What went wrong, in words for a person.
+pub fn explain(e: Error) -> str {
+    match e {
+        .Empty { file } => "$file is empty."
+        .MissingColumn { file, column } => "$file has no column $column."
+        .BadRow { file, row } => "$file is broken in row $row."
+        .BadCell { file, row, column } => "$file has a broken value in row $row, column $column."
+    }
+}
+
+pub fn kind_of(s: str) -> Kind {
+    match s {
+        "red dwarf" => .Red
+        "orange dwarf" => .Orange
+        "yellow star" => .Yellow
+        "yellow-white star" => .YellowWhite
+        "white star" => .White
+        "blue-white star" => .BlueWhite
+        "giant or subgiant" => .Giant
+        "white dwarf" => .WhiteDwarf
+        "brown dwarf or borderline" => .Brown
+        _ => .Unknown
+    }
+}
+
+pub fn kind_name(k: Kind) -> str {
+    match k {
+        .Red => "Red dwarf"
+        .Orange => "Orange dwarf"
+        .Yellow => "Yellow star"
+        .YellowWhite => "Yellow-white star"
+        .White => "White star"
+        .BlueWhite => "Blue-white star"
+        .Giant => "Giant or subgiant"
+        .WhiteDwarf => "White dwarf"
+        .Brown => "Brown dwarf or borderline"
+        .Unknown => "Unknown type"
+    }
+}
+
+/// A whole file as text. `cells` holds the rows one after the other, without the header.
+priv struct Table { file: str, head: Vec<str>, cells: Vec<str>, rows: u64 }
+
+priv fn table(file: str, bytes: [u8]) -> Table fails { Error } {
+    let opts = csv.Options.rfc4180()
+    let rec = csv.OwnedRecord.new()
+    let cur = csv.Cursor.new(csv.bom_len(bytes), 1)
+    let out = Table { file: file.clone(), head: [], cells: [], rows: 0 }
+    while true {
+        let row = cur.next_record(bytes, opts, mut rec) catch { _ => fail .BadRow { file: file.clone(), row: out.rows + 1 } }
+        if row.is_none() { break }
+        let heading = out.head.is_empty()
+        if !heading && rec.len() != out.head.len() { fail .BadRow { file: file.clone(), row: out.rows + 1 } }
+        for i in 0..rec.len() {
+            let text = std.text.from_utf8_slice(rec.field(i)) catch { std.Malformed { .. } => fail .BadRow { file: file.clone(), row: out.rows + 1 } }
+            if heading { out.head.push(text) } else { out.cells.push(text) }
+        }
+        if !heading { out.rows += 1 }
+    }
+    if out.head.is_empty() { fail .Empty { file: file.clone() } }
+    out
+}
+
+priv fn Table.column(t: Table, name: str) -> u64 fails { Error } {
+    for i in 0..t.head.len() { if t.head[i] == name { return i } }
+    fail .MissingColumn { file: t.file.clone(), column: name.clone() }
+}
+
+priv fn Table.text(t: Table, row: u64, column: u64) -> view str { t.cells[row * t.head.len() + column] }
+
+/// `.None` for an empty cell. A cell that is not a number is a fault in the file.
+priv fn Table.number(t: Table, row: u64, column: u64) -> Option<f64> fails { Error } {
+    let s = t.text(row, column)
+    if s.is_empty() { return .None }
+    let n = std.num.parse_f64(s) catch { std.Malformed { .. } => fail .BadCell { file: t.file.clone(), row: row + 1, column: t.head[column].clone() } }
+    .Some(n)
+}
+
+priv fn Table.count(t: Table, row: u64, column: u64) -> u32 fails { Error } {
+    let n = t.number(row, column)?
+    (n ?? 0.0).to_u32()
+}
+
+/// A place is never guessed: a missing coordinate is a fault, not 0.
+priv fn Table.place(t: Table, row: u64, x: u64, y: u64, z: u64) -> math.Vec3 fails { Error } {
+    let at = [x, y, z]
+    let found: Vec<f32> = []
+    for i in 0..3u64 {
+        let n = t.number(row, at[i])?
+        let .Some(v) = n else { fail .BadCell { file: t.file.clone(), row: row + 1, column: t.head[at[i]].clone() } }
+        found.push(v.to_f32())
+    }
+    math.Vec3.new(found[0], found[1], found[2])
+}
+
+priv fn hex(c: u8) -> Option<u8> {
+    if c >= 48u8 && c <= 57u8 { return .Some(c - 48u8) }
+    if c >= 65u8 && c <= 70u8 { return .Some(c - 55u8) }
+    if c >= 97u8 && c <= 102u8 { return .Some(c - 87u8) }
+    .None
+}
+
+/// "#RRGGBB". Grey when the colour is not known.
+pub fn colour(s: str) -> ui.Color {
+    let grey = ui.Color.srgb(154, 164, 173, 1.0)
+    if s.len() != 7 { return grey }
+    let part: Vec<u8> = []
+    for i in 1..7u64 {
+        let .Some(d) = hex(s.byte(i)) else { return grey }
+        part.push(d)
+    }
+    ui.Color.srgb(part[0] * 16u8 + part[1], part[2] * 16u8 + part[3], part[4] * 16u8 + part[5], 1.0)
+}
+
+/// Where the columns are that stars.csv and names.csv share.
+priv struct Columns {
+    id: u64, kind: u64, estimate: u64, distance: u64, error: u64, gx: u64, gy: u64, gz: u64, x: u64, y: u64, z: u64
+    temperature: u64, temperature_from: u64, radius: u64, radius_from: u64, mass: u64, mass_from: u64, light: u64, ink: u64
+    age: u64, age_from: u64, planets: u64, mild: u64, system: u64, brightness: u64, index: u64, velocity: u64
+    ra: u64, dec: u64, motion_ra: u64, motion_dec: u64, notes: u64
+}
+
+priv fn columns(t: Table) -> Columns fails { Error } {
+    Columns {
+        id: t.column("star_id")?, kind: t.column("type")?, estimate: t.column("spectral_type_estimate")?
+        distance: t.column("distance_ly")?, error: t.column("distance_error_ly")?
+        gx: t.column("galactic_x_ly")?, gy: t.column("galactic_y_ly")?, gz: t.column("galactic_z_ly")?
+        x: t.column("x_ly")?, y: t.column("y_ly")?, z: t.column("z_ly")?
+        temperature: t.column("temperature_K")?, temperature_from: t.column("temperature_source")?
+        radius: t.column("radius_sun")?, radius_from: t.column("radius_source")?
+        mass: t.column("mass_sun")?, mass_from: t.column("mass_source")?
+        light: t.column("light_output_sun")?, ink: t.column("map_colour")?
+        age: t.column("age_gyr")?, age_from: t.column("age_source")?
+        planets: t.column("planets")?, mild: t.column("small_mild_planets")?, system: t.column("system")?
+        brightness: t.column("absolute_brightness_G")?, index: t.column("colour_BP_RP")?, velocity: t.column("radial_velocity_km_s")?
+        ra: t.column("ra_deg")?, dec: t.column("dec_deg")?
+        motion_ra: t.column("motion_ra_mas_yr")?, motion_dec: t.column("motion_dec_mas_yr")?, notes: t.column("notes")?
+    }
+}
+
+/// One row as a star, still without what only names.csv knows. A row that only adds to another file has
+/// no place of its own: then `placed` is false.
+priv fn star(t: Table, c: Columns, r: u64, placed: bool) -> Star fails { Error } {
+    Star {
+        id: t.text(r, c.id).to_owned(), name: t.text(r, c.id).to_owned(), other_names: "", spectral_type: ""
+        spectral_type_estimate: t.text(r, c.estimate).to_owned(), kind: kind_of(t.text(r, c.kind))
+        distance_ly: t.number(r, c.distance)?, distance_error_ly: t.number(r, c.error)?
+        at: if placed { t.place(r, c.gx, c.gy, c.gz)? } else { math.Vec3.ZERO }, equatorial: if placed { t.place(r, c.x, c.y, c.z)? } else { math.Vec3.ZERO }
+        temperature: Value { n: t.number(r, c.temperature)?, source: t.text(r, c.temperature_from).to_owned() }
+        radius: Value { n: t.number(r, c.radius)?, source: t.text(r, c.radius_from).to_owned() }
+        mass: Value { n: t.number(r, c.mass)?, source: t.text(r, c.mass_from).to_owned() }
+        age: Value { n: t.number(r, c.age)?, source: t.text(r, c.age_from).to_owned() }
+        light_output: t.number(r, c.light)?, ink: colour(t.text(r, c.ink))
+        planets: t.count(r, c.planets)?, mild_planets: t.count(r, c.mild)?, worlds: []
+        system: t.text(r, c.system).to_owned(), objects_in_system: 1
+        brightness: t.number(r, c.brightness)?, colour_index: t.number(r, c.index)?, radial_velocity: t.number(r, c.velocity)?
+        ra_deg: t.number(r, c.ra)?, dec_deg: t.number(r, c.dec)?
+        motion_ra: t.number(r, c.motion_ra)?, motion_dec: t.number(r, c.motion_dec)?, notes: t.text(r, c.notes).to_owned()
+    }
+}
+
+priv fn planets(t: Table) -> Vec<Planet> fails { Error } {
+    let name = t.column("planet")?
+    let host = t.column("host_name")?
+    let id = t.column("star_id")?
+    let distance = t.column("distance_ly")?
+    let year = t.column("year_days")?
+    let orbit = t.column("orbit_au")?
+    let mass = t.column("mass_earth")?
+    let mass_kind = t.column("mass_kind")?
+    let radius = t.column("radius_earth")?
+    let energy = t.column("energy_earth")?
+    let energy_from = t.column("energy_source")?
+    let temperature = t.column("average_temperature_K")?
+    let mild = t.column("small_and_mild")?
+    let announced = t.column("year_announced")?
+    let out: Vec<Planet> = []
+    for r in 0..t.rows {
+        out.push(Planet {
+            name: t.text(r, name).to_owned(), host_name: t.text(r, host).to_owned(), star_id: t.text(r, id).to_owned()
+            distance_ly: t.number(r, distance)?, year_days: t.number(r, year)?, orbit_au: t.number(r, orbit)?
+            mass_earth: t.number(r, mass)?, mass_kind: t.text(r, mass_kind).to_owned(), radius_earth: t.number(r, radius)?
+            energy: Value { n: t.number(r, energy)?, source: t.text(r, energy_from).to_owned() }
+            temperature_K: t.number(r, temperature)?, small_and_mild: t.text(r, mild) == "yes", year_announced: t.text(r, announced).to_owned()
+        })
+    }
+    out
+}
+
+/// Joins the files. The numbers in the comments are those of the rules in data/README.md.
+pub fn join(stars_csv: [u8], names_csv: [u8], planets_csv: [u8]) -> Catalog fails { Error } {
+    let s = table("stars.csv", stars_csv)?
+    let n = table("names.csv", names_csv)?
+    let sc = columns(s)?
+    let nc = columns(n)?
+    let name = n.column("name")?
+    let other = n.column("other_names")?
+    let spectral = n.column("spectral_type")?
+
+    let row_of: Map<str, u64> = Map.new()
+    for r in 0..n.rows { row_of.insert(n.text(r, nc.id).to_owned(), r) }
+
+    let stars: Vec<Star> = Vec.with_capacity(s.rows + n.rows)
+    let measured: Set<str> = Set.new()
+    for r in 0..s.rows {
+        let one = star(s, sc, r, true)?                                          // 1
+        if row_of.lookup(one.id) is .Some(m) {
+            if !n.text(m, name).is_empty() { one.name = n.text(m, name).to_owned() }   // 2
+            one.other_names = n.text(m, other).to_owned()
+            one.spectral_type = n.text(m, spectral).to_owned()
+            let known = star(n, nc, m, false)?
+            if !n.text(m, nc.kind).is_empty() {                               // 3, the empty ones too
+                one.kind = known.kind
+                one.temperature = known.temperature.clone()
+                one.radius = known.radius.clone()
+                one.mass = known.mass.clone()
+                one.light_output = known.light_output
+                one.ink = known.ink
+            }
+            if one.radial_velocity.is_none() { one.radial_velocity = known.radial_velocity }   // 4
+            if one.notes.is_empty() { one.notes = known.notes.clone() }       // 5
+            else if !known.notes.is_empty() { one.notes = "${one.notes}; ${known.notes}" }
+        }
+        let _ = measured.insert(one.id.clone())
+        stars.push(move one)
+    }
+    for r in 0..n.rows {                                                      // 7
+        if measured.contains(n.text(r, nc.id)) { continue }
+        let one = star(n, nc, r, true)?
+        if !n.text(r, name).is_empty() { one.name = n.text(r, name).to_owned() }
+        one.other_names = n.text(r, other).to_owned()
+        one.spectral_type = n.text(r, spectral).to_owned()
+        stars.push(move one)
+    }
+
+    let together: Map<str, u32> = Map.new()                                   // 8
+    for i in 0..stars.len() {
+        if stars[i].system.is_empty() { continue }
+        let so_far = together.lookup(stars[i].system) ?? 0
+        together.insert(stars[i].system.clone(), so_far + 1)
+    }
+    let place: Map<str, u64> = Map.new()
+    for i in 0..stars.len() {
+        if !stars[i].spectral_type.is_empty() { stars[i].spectral_type_estimate = "" }   // 6
+        if !stars[i].system.is_empty() { stars[i].objects_in_system = together.lookup(stars[i].system) ?? 1 }
+        place.insert(stars[i].id.clone(), i)
+    }
+
+    let worlds = planets(table("planets.csv", planets_csv)?)?
+    for i in 0..worlds.len() {                                                // 9
+        let .Some(host) = place.lookup(worlds[i].star_id) else { continue }
+        stars[host].worlds.push(i)
+        if worlds[i].energy.n.is_some() { continue }
+        let .Some(orbit) = worlds[i].orbit_au else { continue }
+        let .Some(light) = stars[host].light_output else { continue }
+        if orbit > 0.0 { worlds[i].energy = Value { n: .Some(light / (orbit * orbit)), source: "estimate" } }
+    }
+    Catalog { stars, planets: worlds }
+}
+
+/// Reads the folder with stars.csv, names.csv and planets.csv.
+pub fn open(folder: str) -> Catalog needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let measured = std.sys.Fs.read("$folder/stars.csv")?
+    let named = std.sys.Fs.read("$folder/names.csv")?
+    let worlds = std.sys.Fs.read("$folder/planets.csv")?
+    join(measured, named, worlds)?
+}
+
+pub fn index_of(stars: [Star], name: str) -> Option<u64> {
+    for i in 0..stars.len() { if stars[i].name == name { return .Some(i) } }
+    .None
+}

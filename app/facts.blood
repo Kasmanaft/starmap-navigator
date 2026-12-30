@@ -1,0 +1,196 @@
+/// Everything that our data says about a star, in words. No window needed.
+/// An empty cell is "not known", never a dash or a zero. Every value says where it comes from.
+namespace starmap_navigator.facts
+
+@derive(Copy, Eq, Show)
+pub enum Look {
+    /// The heading of a group.
+    Title
+    /// The name of a planet, as a small heading.
+    Planet
+    /// What it is on the left, the value on the right.
+    Pair
+    /// Text over the full width.
+    Text
+    /// Another star of the same system, which can be selected.
+    Link { star: u64 }
+}
+
+/// `from` says where the value comes from, or how to read it.
+pub struct Fact { pub look: Look, pub what: str, pub value: str, pub from: str }
+
+const UNKNOWN: str = "not known"
+/// No star near the Sun moves faster than this many km/s. A few numbers in SIMBAD are far above it.
+const TOO_FAST: f64 = 1000.0
+
+/// 10011 becomes "10,011".
+pub fn grouped(n: u64) -> str {
+    let digits = "$n"
+    let out = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+
+/// A number as in the data, without zeros at its end and with commas: 5770 becomes "5,770".
+pub fn number(x: f64) -> str {
+    let text = std.text.fmt_f64_fixed(std.f64.abs(x), 9)
+    let end = text.len()
+    while text.byte(end - 1) == 48u8 { end -= 1 }
+    let dot = text.find(".") catch { NotFound { .. } => end }
+    let whole = grouped(std.num.parse_u64(text[0..dot]) catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 })
+    let sign = if x < 0.0 { "-" } else { "" }
+    if end <= dot + 1 { "$sign$whole" } else { "$sign$whole${text[dot..end]}" }
+}
+
+pub fn with_unit(x: Option<f64>, unit: str) -> str {
+    let .Some(n) = x else { return UNKNOWN }
+    // 1 Sun, but 2 Suns.
+    let one = if n == 1.0 && (unit == "Suns" || unit == "Earths" || unit == "days") { unit[0..unit.len() - 1].clone() } else { unit.clone() }
+    if one.is_empty() { number(n) } else { "${number(n)} $one" }
+}
+
+/// Where a value comes from: "published", "estimate from colour", or "rough, from Gaia".
+priv fn source(v: starmap_navigator.catalog.Value) -> str {
+    if v.n.is_none() { "" } else if v.source == "Gaia, rough" { "rough, from Gaia" } else { v.source.clone() }
+}
+
+priv fn title(mut out: Vec<Fact>, what: str) { out.push(Fact { look: .Title, what: what.clone(), value: "", from: "" }) }
+priv fn pair(mut out: Vec<Fact>, what: str, value: str, from: str) { out.push(Fact { look: .Pair, what: what.clone(), value: value.clone(), from: from.clone() }) }
+
+/// A published age or energy of 0 is a small number that was rounded.
+priv fn at_least(x: Option<f64>, least: str, unit: str) -> str {
+    if (x ?? 1.0) == 0.0 { "less than $least $unit" } else { with_unit(x, unit) }
+}
+
+priv fn trio(a: math.Vec3) -> str { "${number(tidy(a.x))}, ${number(tidy(a.y))}, ${number(tidy(a.z))} ly" }
+
+/// The files have three decimals. The place is kept with fewer bits, which would show as noise.
+priv fn tidy(x: f32) -> f64 { std.f64.round(x.to_f64() * 1000.0) / 1000.0 }
+
+priv fn degrees(x: Option<f64>) -> str { if x is .Some(n) { "${number(n)}°" } else { UNKNOWN } }
+
+/// Two stars at the same place in the data are close, but never 0 light years apart.
+pub fn ly(x: f32) -> str { if x < 0.005 { "less than 0.01 ly" } else { "${std.text.fmt_f32_fixed(x, 2)} ly" } }
+
+priv fn place(mut out: Vec<Fact>, s: starmap_navigator.App, star: u64) {
+    let o = s.catalog.stars[star]
+    title(mut out, "Place")
+    if star == s.sun { pair(mut out, "Distance from the Sun", "0 ly", "it is the Sun") }
+    else {
+        let error = if o.distance_error_ly is .Some(e) { if e == 0.0 { "give or take less than 0.001 ly" } else { "give or take ${number(e)} ly" } } else { "uncertainty not known" }
+        pair(mut out, "Distance from the Sun", with_unit(o.distance_ly, "ly"), error)
+    }
+    if s.centre != s.sun && star != s.centre { pair(mut out, "Distance from ${s.catalog.stars[s.centre].name}", ly(starmap_navigator.distance(s, s.centre, star)), "") }
+    pair(mut out, "Galactic x, y, z", trio(o.at), "with the Sun at 0. z is up from the disc")
+    pair(mut out, "Equatorial x, y, z", trio(o.equatorial), "with the Sun at 0. z is celestial north")
+    if star == s.sun { pair(mut out, "Place in the sky", "changes all year", ""); return }
+    pair(mut out, "Right ascension", degrees(o.ra_deg), "")
+    pair(mut out, "Declination", degrees(o.dec_deg), "")
+}
+
+priv fn nature(mut out: Vec<Fact>, o: starmap_navigator.catalog.Star) {
+    title(mut out, "Nature")
+    if !o.spectral_type.is_empty() { pair(mut out, "Spectral type", o.spectral_type, "published") }
+    else if !o.spectral_type_estimate.is_empty() { pair(mut out, "Spectral type", o.spectral_type_estimate, "estimate") }
+    else { pair(mut out, "Spectral type", UNKNOWN, "") }
+    pair(mut out, "Temperature", with_unit(o.temperature.n, "K"), source(o.temperature))
+    pair(mut out, "Size", with_unit(o.radius.n, "Suns"), source(o.radius))
+    pair(mut out, "Mass", with_unit(o.mass.n, "Suns"), source(o.mass))
+    pair(mut out, "Light output", with_unit(o.light_output, "Suns"), if o.light_output.is_some() { "worked out from temperature and size" } else { "" })
+    pair(mut out, "Age", at_least(o.age.n, "0.1", "billion years"), source(o.age))
+}
+
+priv fn system(mut out: Vec<Fact>, s: starmap_navigator.App, star: u64) {
+    let o = s.catalog.stars[star]
+    title(mut out, "System")
+    pair(mut out, "System number", if o.system.is_empty() { UNKNOWN } else { o.system.clone() }, "in our data")
+    let others = starmap_navigator.reach.companions(s, star)
+    if others.is_empty() { pair(mut out, "Companions", "none known", "") }
+    for i in 0..others.len() {
+        out.push(Fact { look: .Link { star: others[i] }, what: s.catalog.stars[others[i]].name.clone(), value: ly(starmap_navigator.distance(s, star, others[i])), from: "from ${o.name}" })
+    }
+}
+
+priv fn planet(mut out: Vec<Fact>, p: starmap_navigator.catalog.Planet) {
+    out.push(Fact { look: .Planet, what: p.name.clone(), value: if p.small_and_mild { "small and mild" } else { "" }, from: "" })
+    let days = with_unit(p.year_days, "days")
+    let years = (p.year_days ?? 0.0) / 365.25
+    pair(mut out, "Year", days, if years >= 2.0 { "${number(std.f64.round(years * 10.0) / 10.0)} Earth years" } else { "" })
+    pair(mut out, "Distance from its star", with_unit(p.orbit_au, "AU"), if p.orbit_au.is_some() { "1 AU is from the Earth to the Sun" } else { "" })
+    let mass = with_unit(p.mass_earth, "Earths")
+    let (value, from) = match p.mass_kind {
+        "at least" => ("at least $mass", "published")
+        "estimate from size" => (mass, "estimate from size")
+        "Msin(i)/sin(i)" => (mass, "published, with the tilt of its orbit")
+        "measured" => (mass, "published, measured")
+        _ => (mass, "")
+    }
+    pair(mut out, "Mass", if p.mass_earth.is_some() { value } else { UNKNOWN }, if p.mass_earth.is_some() { from } else { "" })
+    pair(mut out, "Size", with_unit(p.radius_earth, "Earths"), "")
+    pair(mut out, "Energy from its star", at_least(p.energy.n, "0.001", "times Earth's"), source(p.energy))
+    pair(mut out, "Average temperature", with_unit(p.temperature_K, "K"), if p.temperature_K is .Some(k) { "${number(std.f64.round(k - 273.15))} °C" } else { "" })
+    pair(mut out, "Announced", if p.year_announced.is_empty() { UNKNOWN } else { p.year_announced.clone() }, "")
+    pair(mut out, "Its star in NASA's list", if p.host_name.is_empty() { UNKNOWN } else { p.host_name.clone() }, "")
+}
+
+priv fn planets(mut out: Vec<Fact>, s: starmap_navigator.App, star: u64) {
+    let o = s.catalog.stars[star]
+    if o.planets == 0u32 { return }
+    title(mut out, if o.planets == 1u32 { "1 known planet" } else { "${o.planets} known planets" })
+    pair(mut out, "Small and mild", "${o.mild_planets}", "under 2 Earth masses, with 0.2 to 1.8 times Earth's energy")
+    if o.worlds.is_empty() { out.push(Fact { look: .Text, what: "", value: "The list of planets has none of the Sun's.", from: "" }) }
+    for i in 0..o.worlds.len() { planet(mut out, s.catalog.planets[o.worlds[i]]) }
+}
+
+priv fn movement(mut out: Vec<Fact>, o: starmap_navigator.catalog.Star) {
+    if o.radial_velocity.is_none() && o.motion_ra.is_none() && o.motion_dec.is_none() { return }
+    title(mut out, "Movement")
+    if o.radial_velocity is .Some(v) {
+        let way = if v < 0.0 { "coming closer" } else if v > 0.0 { "moving away" } else { "neither closer nor away" }
+        pair(mut out, "Speed towards or away from us", "${number(std.f64.abs(v))} km/s", if std.f64.abs(v) > TOO_FAST { "$way. No star here is that fast: a mistake in the source" } else { way })
+    } else { pair(mut out, "Speed towards or away from us", UNKNOWN, "") }
+    pair(mut out, "Motion in right ascension", with_unit(o.motion_ra, "mas/year"), if o.motion_ra.is_some() { "thousandths of an arcsecond" } else { "" })
+    pair(mut out, "Motion in declination", with_unit(o.motion_dec, "mas/year"), if o.motion_dec.is_some() { "thousandths of an arcsecond" } else { "" })
+}
+
+/// Every group of facts, one after the other. A group is missing only when all of it is empty.
+pub fn all(s: starmap_navigator.App, star: u64) -> Vec<Fact> {
+    let o = s.catalog.stars[star]
+    let out: Vec<Fact> = []
+    place(mut out, s, star)
+    nature(mut out, o)
+    system(mut out, s, star)
+    planets(mut out, s, star)
+    movement(mut out, o)
+    title(mut out, "Measurements")
+    pair(mut out, "Absolute brightness (G)", with_unit(o.brightness, "mag"), if o.brightness.is_some() { "as if 32.6 ly away. Less is brighter" } else { "" })
+    pair(mut out, "Colour (BP - RP)", with_unit(o.colour_index, "mag"), if o.colour_index.is_some() { "more is redder" } else { "" })
+    out.push(Fact { look: .Text, what: "Number in the catalogue", value: o.id.clone(), from: "" })
+    if !o.notes.is_empty() {
+        title(mut out, "Notes on the data")
+        out.push(Fact { look: .Text, what: "", value: o.notes.clone(), from: "" })
+    }
+    out
+}
+
+/// One fact as text, for the clipboard.
+pub fn line(f: Fact) -> str {
+    let source = if f.from.is_empty() { "" } else { " (${f.from})" }
+    if f.what.is_empty() { f.value.clone() } else if f.value.is_empty() { f.what.clone() } else { "${f.what}: ${f.value}$source" }
+}
+
+/// Everything about a star as text.
+pub fn text(s: starmap_navigator.App, star: u64) -> str {
+    let o = s.catalog.stars[star]
+    let out: Vec<str> = [o.name.clone(), starmap_navigator.catalog.kind_name(o.kind)]
+    if !o.other_names.is_empty() { out.push("Other names: ${o.other_names}") }
+    let facts = all(s, star)
+    for i in 0..facts.len() {
+        if facts[i].look == .Title || facts[i].look == .Planet { out.push("") }
+        out.push(line(facts[i]))
+    }
+    std.text.join(out, "\n")
+}

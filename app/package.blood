@@ -1,0 +1,21 @@
+Package {
+    name: "starmap_navigator"
+    version: "0.1.0"
+    entry: "starmap_navigator.main"
+    toolchain: "0.0.26"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true },
+        Dep { name: "ui.tokens", source: .Blood },
+        Dep { name: "csv", source: .Blood },
+        Dep { name: "math", source: .Blood },
+    ]
+    ffi: Ffi {
+        symbols: ["nav_*"]
+        macos: Link {
+            c_sources: ["mac.m", "note.m"]
+            c_flags: ["-fobjc-arc"]
+            frameworks: ["AppKit", "CoreText"]
+        }
+    }
+}

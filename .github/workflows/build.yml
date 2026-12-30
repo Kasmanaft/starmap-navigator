@@ -1,0 +1,65 @@
+name: Build
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_VERSION: 0.0.26
+  # From SHA256SUMS.txt of that release. Change both together.
+  BLOOD_SHA256: d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Blood
+        run: |
+          cd "$RUNNER_TEMP"
+          file="blood-$BLOOD_VERSION-macos-arm64.tar.gz"
+          curl -fsSLO --retry 3 "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/$file"
+          echo "$BLOOD_SHA256  $file" | shasum -a 256 -c -
+          mkdir blood && tar -xzf "$file" -C blood
+          dirname "$(find "$PWD/blood" -name blood -type f -perm +111 | head -1)" >> "$GITHUB_PATH"
+      - name: Check
+        run: cd app && blood check
+      - name: Test
+        run: cd app && blood test --release
+      - name: Make the app
+        run: tools/bundle.sh zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: app
+          path: build/*.zip
+          if-no-files-found: error
+
+  # On a fresh Mac without Blood, started the way the Finder does it.
+  start:
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: app
+      - name: Start the app
+        run: |
+          if command -v blood || test -e ~/.blood; then echo "Blood is here, so this shows nothing"; exit 1; fi
+          ditto -x -k *.zip .
+          open --stdout out.txt --stderr err.txt "Starmap Navigator.app"
+          sleep 10
+          screencapture -x screen.png || true
+          cat out.txt err.txt
+          pgrep -x StarmapNavigator
+          ! grep -i "missing\|cannot" out.txt err.txt
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screen
+          path: screen.png
+          if-no-files-found: warn

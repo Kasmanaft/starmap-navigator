@@ -1,0 +1,492 @@
+/// Drives the real window code with no window: turn, scroll, click, centre.
+namespace starmap_navigator
+
+const W: f32 = 1200.0
+const H: f32 = 800.0
+
+priv fn sample() -> App {
+    let far = starmap_navigator.samples.star("Far", 0.0, 60.0, 0.0)
+    starmap_navigator.samples.app([starmap_navigator.samples.star("Sun", 0.0, 0.0, 0.0), starmap_navigator.samples.star("Near", 6.0, 0.0, 0.0), far.clone()])
+}
+
+/// The room that Bridge gives the map in a window of W by H, and where the map starts.
+priv fn room() -> ui.Size { ui.Size { w: W - 272.0 - 316.0 - 2.0, h: H - 53.0 - 173.0 } }
+const LEFT: f32 = 273.0
+const TOP: f32 = 53.0
+
+priv fn place(s: App, star: u64) -> starmap_navigator.sky.Dot {
+    starmap_navigator.sky.turned(starmap_navigator.map.eye(s), starmap_navigator.theme.place(s, room())).dot(s.catalog.stars[star].at)
+}
+
+/// Draws again even when nothing went through the window, because `do_it` changes the state without it.
+priv fn frame(s: App, mut w: ui.Scene<Msg>) {
+    let sh = ui.FakeShell {}
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+priv fn click(mut s: App, mut w: ui.Scene<Msg>, x: f32, y: f32) {
+    frame(s, mut w)
+    w.input_with(mut s, .Down { x: LEFT + x, y: TOP + y }, draw, hand_on)
+    frame(s, mut w)
+    w.input_with(mut s, .Up { x: LEFT + x, y: TOP + y }, draw, hand_on)
+}
+
+priv fn do_it(mut s: App, move msg: Msg) {
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new()
+    on(mut s, move msg, mut cmds)
+}
+
+test "dragging turns the map, does not select, and never tips it over" {
+    let s = sample()
+    let w = ui.Scene.open<Msg>(64, W, H)
+    frame(s, mut w)
+    let yaw = s.yaw
+    w.input_with(mut s, .Down { x: 600.0, y: 400.0 }, draw, hand_on)
+    frame(s, mut w)
+    w.input_with(mut s, .Move { x: 700.0, y: 420.0 }, draw, hand_on)
+    assert std.f32.abs(s.yaw - yaw - 0.6) < 0.001
+    frame(s, mut w)
+    w.input_with(mut s, .Move { x: 700.0, y: 799.0 }, draw, hand_on)
+    frame(s, mut w)
+    w.input_with(mut s, .Up { x: 700.0, y: 799.0 }, draw, hand_on)
+    assert s.pitch == starmap_navigator.sky.STEEPEST
+    assert s.selected == 0 && s.drag.is_none()
+}
+
+test "scrolling changes the radius in whole light years, between 5 and 100" {
+    let s = sample()
+    let w = ui.Scene.open<Msg>(64, W, H)
+    frame(s, mut w)
+    w.input_with(mut s, .Wheel { x: 600.0, y: 400.0, dy: 100.0 }, draw, hand_on)
+    assert s.radius == 31.0 && s.zoom != s.radius
+    for _ in 0..60u64 { frame(s, mut w); w.input_with(mut s, .Wheel { x: 600.0, y: 400.0, dy: -200.0 }, draw, hand_on) }
+    assert s.radius == 5.0
+    for _ in 0..60u64 { frame(s, mut w); w.input_with(mut s, .Wheel { x: 600.0, y: 400.0, dy: 200.0 }, draw, hand_on) }
+    assert s.radius == 100.0
+}
+
+test "the bracket keys change the radius by 1, with and without the Option key" {
+    let s = sample()
+    let w = ui.Scene.open<Msg>(64, W, H)
+    frame(s, mut w)
+    w.input_with(mut s, .Key { key: ui.KeyIn.Char { ch: ']' } }, draw, hand_on)
+    assert s.radius == 26.0
+    frame(s, mut w)
+    w.input_with(mut s, .Key { key: ui.KeyIn.Char { ch: '[' }, mods: ui.Mods { opt: true } }, draw, hand_on)
+    assert s.radius == 25.0
+}
+
+test "clicking near a star selects it" {
+    let s = sample()
+    let w = ui.Scene.open<Msg>(64, W, H)
+    let p = place(s, 1)
+    click(mut s, mut w, p.x + 9.0, p.y + 9.0)
+    assert s.selected == 1 && s.centre == 0
+    click(mut s, mut w, p.x + 40.0, p.y + 40.0)
+    assert s.selected == 1
+}
+
+test "a star outside the radius is not there, but the selected one stays" {
+    let s = sample()
+    let p = place(s, 2)
+    assert s.shown == 2 && starmap_navigator.map.hit(s, p.x, p.y, room()).len() == 0
+    do_it(mut s, .Radius { ly: 40.0 })
+    do_it(mut s, .Pick { star: 2 })
+    let t = starmap_navigator.sky.turned(starmap_navigator.map.eye(s), starmap_navigator.theme.place(s, room()))
+    let all = starmap_navigator.map.spots(s, t, 4000.0, 4000.0)
+    assert s.shown == 2 && all.len() == 3 && all[2].star == 2 && all[2].pale
+}
+
+test "two stars on top of each other: a click asks which one" {
+    let s = starmap_navigator.samples.app([starmap_navigator.samples.star("Sun", 0.0, 0.0, 0.0), starmap_navigator.samples.star("A", 10.0, 0.0, 0.0), starmap_navigator.samples.star("B", 10.05, 0.0, 0.0)])
+    let w = ui.Scene.open<Msg>(64, W, H)
+    let p = place(s, 1)
+    click(mut s, mut w, p.x, p.y)
+    assert s.choices.len() == 2 && s.selected == 0
+    frame(s, mut w)
+    w.input_with(mut s, .Key { key: .Escape }, draw, hand_on)
+    assert s.choices.len() == 0
+    // Directly, because a second click so soon would be a double-click.
+    do_it(mut s, .Down { x: p.x, y: p.y, clicks: 1, room: room() })
+    do_it(mut s, .Up { x: p.x, y: p.y, room: room() })
+    do_it(mut s, .Pick { star: s.choices[1] })
+    assert s.selected != 0 && s.choices.len() == 0
+}
+
+test "centring glides, and keeps the radius and the selection" {
+    let s = sample()
+    do_it(mut s, .Radius { ly: 40.0 })
+    do_it(mut s, .Pick { star: 1 })
+    s.now_ns = 1000000000
+    do_it(mut s, .Centre { star: 2 })
+    assert s.centre == 2 && s.selected == 1 && s.radius == 40.0 && s.looking_at.y == 0.0
+    s.now_ns += 100000000
+    do_it(mut s, .Tick)
+    assert s.looking_at.y > 1.0 && s.looking_at.y < 59.0
+    s.now_ns += 400000000
+    do_it(mut s, .Tick)
+    assert s.looking_at.y == 60.0 && s.glide.is_none()
+}
+
+test "with Reduce Motion the map jumps" {
+    let s = sample()
+    s.still = true
+    do_it(mut s, .Centre { star: 2 })
+    assert s.looking_at.y == 60.0 && s.glide.is_none()
+}
+
+test "a double-click centres the star" {
+    let s = sample()
+    let p = place(s, 1)
+    do_it(mut s, .Down { x: p.x, y: p.y, clicks: 2, room: room() })
+    assert s.centre == 1 && s.selected == 1
+}
+
+test "centred on Teegarden's Star and back, with the real data" {
+    provide { std.sys.Host } {
+        let s = start(starmap_navigator.samples.catalog())
+        s.still = true
+        assert s.shown == 190 && complete_radius(s) == 100.0
+        let .Some(tee) = starmap_navigator.catalog.index_of(s.catalog.stars, "Teegarden's Star") else { assert false; return }
+        do_it(mut s, .Centre { star: tee })
+        do_it(mut s, .Radius { ly: 22.0 })
+        assert s.shown == 136 && std.f32.abs(complete_radius(s) - 87.5) < 0.05
+        do_it(mut s, .Centre { star: s.sun })
+        do_it(mut s, .Radius { ly: 100.0 })
+        assert s.shown == 10011 && s.centre == s.sun
+    }
+}
+
+test "names on the real map never overlap and don't jump while it turns" {
+    provide { std.sys.Host } {
+        let s = start(starmap_navigator.samples.catalog())
+        s.names = starmap_navigator.map.names(s, room())
+        assert s.names.len() > 10
+        let jumps: u64 = 0
+        for _ in 0..60u64 {
+            s.yaw += 0.002
+            let next = starmap_navigator.map.names(s, room())
+            for i in 0..next.len() {
+                for j in 0..i { assert !starmap_navigator.labels.touch(next[i].at, next[j].at) }
+                for k in 0..s.names.len() { if s.names[k].star == next[i].star && s.names[k].slot != next[i].slot { jumps += 1 } }
+            }
+            s.names = move next
+        }
+        assert jumps <= 6
+    }
+}
+
+/// Presses a control, as a click, a key or VoiceOver would.
+priv fn press(mut s: App, mut w: ui.Scene<Msg>, id: ui.Id) {
+    frame(s, mut w)
+    w.input_with(mut s, .Activate { id }, draw, hand_on)
+    frame(s, mut w)
+}
+
+priv fn panel(side: str) -> ui.Id { ui.key("root").child("all").child("body").child(side) }
+
+test "a type can be switched off, and Option-click leaves only one" {
+    let s = sample()
+    let w = ui.Scene.open<Msg>(64, W, H)
+    let red = ui.Id.index(panel("left").child("colours").child("types"), 0)
+    assert s.shown == 2 && s.in_group[0] == 2
+    press(mut s, mut w, red)
+    assert !s.filter.is_on(0) && s.shown == 0 && s.inside == 2 && s.in_group[0] == 2
+    // The centre and the selected star stay, paler.
+    do_it(mut s, .Pick { star: 1 })
+    let t = starmap_navigator.sky.turned(starmap_navigator.map.eye(s), starmap_navigator.theme.place(s, room()))
+    let all = starmap_navigator.map.spots(s, t, 4000.0, 4000.0)
+    assert all.len() == 2 && all[0].pale && all[1].pale
+    press(mut s, mut w, panel("left").child("colours").child("tabs").child("all"))
+    assert s.shown == 2
+    // The same with the keyboard: Option-Return on the orange dwarfs.
+    w.input_with(mut s, .Focus { id: ui.Id.index(panel("left").child("colours").child("types"), 1) }, draw, hand_on)
+    frame(s, mut w)
+    w.input_with(mut s, .Key { key: .Enter, mods: ui.Mods { opt: true } }, draw, hand_on)
+    assert s.filter == s.filter.only(1)
+}
+
+test "the planet switches narrow the map and the counts" {
+    let s = sample()
+    let w = ui.Scene.open<Msg>(64, W, H)
+    press(mut s, mut w, panel("left").child("planet-filters").child("mild"))
+    assert s.filter.mild && s.shown == 0 && s.in_group[0] == 0 && s.inside == 2
+    press(mut s, mut w, panel("left").child("planet-filters").child("mild"))
+    press(mut s, mut w, panel("left").child("planet-filters").child("known"))
+    assert s.filter.planets && s.shown == 2
+}
+
+test "searching with the keyboard: Command-F, words, arrow, Return" {
+    provide { std.sys.Host } {
+        let s = start(starmap_navigator.samples.catalog())
+        s.still = true
+        let w = ui.Scene.open<Msg>(64, W, H)
+        frame(s, mut w)
+        w.input_with(mut s, .Key { key: ui.KeyIn.Char { ch: 'f' }, mods: ui.Mods { cmd: true } }, draw, hand_on)
+        frame(s, mut w)
+        assert s.searching && w.focused() == starmap_navigator.theme.search(s.theme)
+        do_it(mut s, .Search { text: "trappist-1" })
+        frame(s, mut w)
+        assert s.answer.found.len() == 1
+        w.input_with(mut s, .Key { key: .Enter }, draw, hand_on)
+        frame(s, mut w)
+        // It lies 40.66 light years away, so the radius grew just enough.
+        assert s.catalog.stars[s.selected].name == "TRAPPIST-1" && s.radius == 41.0 && !s.searching && s.query == ""
+        assert w.focused().is_none()
+        // Arrow keys move, and Escape closes without a change.
+        w.input_with(mut s, .Key { key: ui.KeyIn.Char { ch: 'f' }, mods: ui.Mods { cmd: true } }, draw, hand_on)
+        do_it(mut s, .Search { text: "alpha centauri" })
+        frame(s, mut w)
+        w.input_with(mut s, .Key { key: .Down }, draw, hand_on)
+        assert s.row == 1
+        frame(s, mut w)
+        w.input_with(mut s, .Key { key: .Up }, draw, hand_on)
+        assert s.row == 0
+        frame(s, mut w)
+        w.input_with(mut s, .Key { key: .Escape }, draw, hand_on)
+        assert !s.searching && s.catalog.stars[s.selected].name == "TRAPPIST-1" && s.radius == 41.0
+    }
+}
+
+test "a found star that a filter hides stays on the map, paler" {
+    provide { std.sys.Host } {
+        let s = start(starmap_navigator.samples.catalog())
+        do_it(mut s, .Flip { group: 0 })
+        do_it(mut s, .Search { text: "proxima" })
+        do_it(mut s, .Take { row: 0 })
+        let t = starmap_navigator.sky.turned(starmap_navigator.map.eye(s), starmap_navigator.theme.place(s, room()))
+        let all = starmap_navigator.map.spots(s, t, room().w, room().h)
+        let pale: u64 = 0
+        for i in 0..all.len() { if all[i].star == s.selected { assert all[i].pale; pale += 1 } }
+        assert pale == 1 && s.radius == 25.0 && all.len() == s.shown + 1
+    }
+}
+
+test "the neighbours follow the selected star and the filters" {
+    provide { std.sys.Host } {
+        let s = start(starmap_navigator.samples.catalog())
+        let w = ui.Scene.open<Msg>(64, W, H)
+        assert s.near.is_empty()
+        press(mut s, mut w, panel("right").child("star").child("selected").child("tabs").child("both").child("neighbours"))
+        assert s.tab == .Neighbours && s.near.len() == 10 && s.catalog.stars[s.near[0].star].name == "Proxima Centauri"
+        do_it(mut s, .Pick { star: s.near[3].star })
+        assert s.catalog.stars[s.selected].name == "Barnard's Star" && s.near.len() == 10 && s.near[0].star != s.selected
+        do_it(mut s, .NearFiltered)
+        do_it(mut s, .Only { group: 5 })
+        for i in 0..s.near.len() { assert s.marks[s.near[i].star].group == 5 }
+        do_it(mut s, .Show { tab: .Facts })
+        assert s.near.is_empty()
+    }
+}
+
+test "a marked fact is copied with Command-C, and another star has no mark" {
+    provide { std.sys.Host } {
+        let s = start(starmap_navigator.samples.catalog())
+        let w = ui.Scene.open<Msg>(64, W, H)
+        press(mut s, mut w, ui.Id.index(panel("right").child("star").child("selected").child("facts-${s.selected}"), 1))
+        assert s.chosen == .Some(1)
+        w.input_with(mut s, .Key { key: ui.KeyIn.Char { ch: 'c' }, mods: ui.Mods { cmd: true } }, draw, hand_on)
+        assert s.to_copy == "0 ly"
+        do_it(mut s, .Pick { star: 5 })
+        assert s.chosen.is_none()
+        do_it(mut s, .CopyAll)
+        assert s.to_copy.starts_with(s.catalog.stars[5].name)
+    }
+}
+
+test "changing the centre keeps the filters" {
+    let s = sample()
+    do_it(mut s, .Flip { group: 3 })
+    do_it(mut s, .WithPlanets)
+    let before = s.filter
+    do_it(mut s, .Centre { star: 1 })
+    assert s.filter == before && s.shown == 2
+}
+
+priv fn bar() -> ui.Id { ui.key("root").child("all").child("bottom") }
+
+/// The real stars, with a route from the Sun to TRAPPIST-1.
+priv fn journey() -> App needs { std.sys.Fs, std.sys.Stdio } {
+    let s = start(starmap_navigator.samples.catalog())
+    s.still = true
+    do_it(mut s, .Pick { star: starmap_navigator.catalog.index_of(s.catalog.stars, "TRAPPIST-1") ?? 0 })
+    do_it(mut s, .RouteHere { star: s.selected })
+    s
+}
+
+priv fn close(a: f64, b: f64) -> bool { std.f64.abs(a - b) < 0.006 }
+
+test "a route with the buttons: here, brown dwarfs, 20 light years, and its times" {
+    provide { std.sys.Host } {
+        let s = start(starmap_navigator.samples.catalog())
+        let w = ui.Scene.open<Msg>(64, W, H)
+        do_it(mut s, .Pick { star: starmap_navigator.catalog.index_of(s.catalog.stars, "TRAPPIST-1") ?? 0 })
+        // Before there is a route, the ship flies straight to the selected star.
+        assert s.travel.stops == [s.sun, s.selected] && close(s.travel.arrivals[0].outside, 203.31)
+        press(mut s, mut w, panel("right").child("star").child("selected").child("head").child("go").child("route-here"))
+        assert s.travel.to == .Some(s.selected) && s.way.len() > 2
+        press(mut s, mut w, bar().child("hops").child("stops").child("kinds").child("second").child("kind-4"))
+        do_it(mut s, .Hop { ly: 20.0 })
+        assert s.way.len() == 4 && s.travel.hops.len() == 3 && close(s.travel.arrivals[2].outside, 244.45) && close(s.travel.arrivals[2].on_board, 239.51)
+        // Filters and the radius change nothing.
+        let before = s.way.clone()
+        do_it(mut s, .Only { group: 0 })
+        do_it(mut s, .Radius { ly: 5.0 })
+        assert s.way == before
+        frame(s, mut w)
+        // A click on a stop selects it, and the route stays.
+        press(mut s, mut w, ui.Id.index(bar().child("flight").child("strip").child("stops"), 1))
+        assert s.selected == before[1] && s.way == before
+        press(mut s, mut w, bar().child("flight").child("result").child("swap"))
+        assert s.travel.to == .Some(s.sun) && s.way.len() == 4 && s.way[0] == before[3]
+        press(mut s, mut w, bar().child("flight").child("result").child("clear"))
+        assert s.travel.to.is_none() && s.way.is_empty() && s.travel.from == before[3]
+    }
+}
+
+test "no route: it says which limit works, and Use it takes it" {
+    provide { std.sys.Host } {
+        let s = journey()
+        let w = ui.Scene.open<Msg>(64, W, H)
+        do_it(mut s, .Stop { kind: 4 })
+        do_it(mut s, .Hop { ly: 10.0 })
+        assert s.travel.route.is_none() && s.way.is_empty() && s.travel.arrivals.is_empty()
+        press(mut s, mut w, bar().child("flight").child("help").child("use").child("it"))
+        assert s.travel.hop == 11.5 && s.travel.route.is_some()
+        do_it(mut s, .Goal { goal: .SmallestHops })
+        do_it(mut s, .Hop { ly: 20.0 })
+        assert s.way.len() == 26
+        // Other stops, another limit: the old one must not be used again.
+        do_it(mut s, .Stop { kind: 0 })
+        assert s.way.len() > 2 && s.travel.route is .Some(r) && r.longest < 8.0
+    }
+}
+
+test "start and goal are never the same star" {
+    let s = sample()
+    do_it(mut s, .RouteHere { star: 0 })
+    assert s.travel.to.is_none() && s.travel.from == 0
+    do_it(mut s, .RouteHere { star: 1 })
+    do_it(mut s, .StartHere { star: 1 })
+    assert s.travel.from == 1 && s.travel.to == .Some(0)
+    do_it(mut s, .RouteHere { star: 1 })
+    assert s.travel.from == 0 && s.travel.to == .Some(1)
+}
+
+test "the engine: sliders, a typed speed, and light itself" {
+    let s = sample()
+    let w = ui.Scene.open<Msg>(64, W, H)
+    do_it(mut s, .RouteHere { star: 1 })
+    do_it(mut s, .Speed { step: 22.0 })
+    assert s.travel.drive.speed == 1.0 && s.travel.arrivals[0].on_board == 0.0 && close(s.travel.arrivals[0].outside, 6.0)
+    do_it(mut s, .Push { step: 13.0 })
+    assert s.travel.drive.push == 1.0 && s.travel.arrivals[0].on_board > 0.0 && starmap_navigator.travel.speed_name(s.travel.drive) == "0.999999 of light speed"
+    let (many, top) = starmap_navigator.travel.slow_hops(s)
+    assert many == 1 && top < 0.99
+    do_it(mut s, .TypeSpeed { text: " 0,5" })
+    assert !s.travel.wrong && s.travel.drive.speed == 0.5
+    let wrong: [str] = ["0.", "2", "fast", "-0.5", "0.01"]
+    for i in 0..wrong.len() {
+        do_it(mut s, .TypeSpeed { text: wrong[i].clone() })
+        assert s.travel.wrong && s.travel.drive.speed == 0.5
+    }
+    do_it(mut s, .TypeSpeed { text: "" })
+    assert !s.travel.wrong && s.travel.drive.speed == 0.5
+    do_it(mut s, .TypeSpeed { text: "0.75" })
+    do_it(mut s, .Typed)
+    assert s.travel.typed == "" && s.travel.drive.speed == 0.75
+    do_it(mut s, .Pause { years: 400.0 })
+    assert s.travel.pause == 100.0
+    // The sheet opens with its button and closes with Escape.
+    press(mut s, mut w, bar().child("flight").child("ship").child("engine"))
+    assert s.travel.engine_open
+    w.input_with(mut s, .Key { key: .Escape }, draw, hand_on)
+    assert !s.travel.engine_open
+}
+
+test "reach follows the selected star and the hop, and its slider hides what is farther" {
+    provide { std.sys.Host } {
+        let s = start(starmap_navigator.samples.catalog())
+        let w = ui.Scene.open<Msg>(64, W, H)
+        do_it(mut s, .Radius { ly: 100.0 })
+        do_it(mut s, .Hop { ly: 8.0 })
+        let side = panel("left").child("colours")
+        press(mut s, mut w, side.child("tabs").child("both").child("reach"))
+        assert s.travel.reach is .Some(r) && r.reached == 9363 && r.fresh.len() == 31 && s.shown == 10011
+        do_it(mut s, .UpTo { hops: 2.0 })
+        assert s.shown == 1 + 7 + 12
+        do_it(mut s, .Hop { ly: 7.0 })
+        assert s.shown == 1 + 5 + 3
+        do_it(mut s, .UpTo { hops: 104.0 })
+        assert s.travel.up_to.is_none() && s.shown == 10011
+        do_it(mut s, .Pick { star: 700 })
+        assert s.travel.reach is .Some(r) && r.hops[700] == 0u32
+        // A click on a line keeps everything up to it. The same tab again changes nothing.
+        do_it(mut s, .Pick { star: s.sun })
+        do_it(mut s, .Hop { ly: 8.0 })
+        press(mut s, mut w, ui.Id.index(side.child("reach"), 0))
+        assert s.travel.up_to == .Some(6)
+        press(mut s, mut w, side.child("tabs").child("both").child("reach"))
+        assert s.travel.up_to == .Some(6)
+        press(mut s, mut w, side.child("tabs").child("all"))
+        assert s.travel.up_to.is_none() && s.shown == 10011
+        press(mut s, mut w, side.child("tabs").child("both").child("types"))
+        assert s.travel.reach.is_none() && s.shown == 10011
+    }
+}
+
+test "a long route moves through its strip" {
+    provide { std.sys.Host } {
+        let s = journey()
+        let w = ui.Scene.open<Msg>(64, W, H)
+        do_it(mut s, .Hop { ly: 7.5 })
+        let stops = s.travel.stops.len()
+        assert stops > 8
+        for _ in 0..40u64 {
+            press(mut s, mut w, bar().child("flight").child("result").child("later"))
+        }
+        // Scrolling adds up, also when nothing is drawn between two events, and stops at both ends.
+        s.travel.moved = 0.0
+        for _ in 0..6u64 { do_it(mut s, .Strip { by: 0.25, most: 3.0 }) }
+        assert s.travel.moved == 1.5
+        do_it(mut s, .Strip { by: -9.0, most: 3.0 })
+        assert s.travel.moved == 0.0
+        for _ in 0..40u64 { press(mut s, mut w, bar().child("flight").child("result").child("later")) }
+        // It ends with the last stop, and one step back works at once.
+        let end = s.travel.moved
+        assert end > 3.0 && end < stops.to_f32()
+        press(mut s, mut w, bar().child("flight").child("result").child("earlier"))
+        assert s.travel.moved == end - 1.0
+    }
+}
+
+test "a route behind the eye is cut off, not turned around" {
+    let eye = starmap_navigator.sky.turned(starmap_navigator.sky.Eye { yaw: 0.0, pitch: 0.0, radius: 10.0 }, starmap_navigator.sky.middle(800.0, 600.0))
+    // The eye is 32 light years in front of the centre, on the y axis.
+    assert eye.segment(math.Vec3.new(0.0, -50.0, 0.0), math.Vec3.new(3.0, -60.0, 0.0)) is .None
+    let .Some((a, b)) = eye.segment(math.Vec3.new(2.0, 0.0, 0.0), math.Vec3.new(2.0, -90.0, 0.0)) else { assert false; return }
+    assert a.x > 400.0 && b.x > a.x && b.depth > -32.0
+}
+
+test "with reach on, the whole map can be turned, and an open list of results leaves the left side free" {
+    provide { std.sys.Host } {
+        let s = start(starmap_navigator.samples.catalog())
+        let w = ui.Scene.open<Msg>(64, W, H)
+        do_it(mut s, .Reach { on: true })
+        let ys: [f32] = [TOP + 60.0, TOP + room().h - 30.0]
+        for i in 0..2u64 {
+            frame(s, mut w)
+            w.input_with(mut s, .Down { x: LEFT + 60.0, y: ys[i] }, draw, hand_on)
+            assert s.drag.is_some()
+            w.input_with(mut s, .Up { x: LEFT + 60.0, y: ys[i] }, draw, hand_on)
+        }
+        do_it(mut s, .Reach { on: false })
+        do_it(mut s, .Search { text: "white dwarf" })
+        frame(s, mut w)
+        w.input_with(mut s, .Down { x: 100.0, y: 300.0 }, draw, hand_on)
+        frame(s, mut w)
+        w.input_with(mut s, .Up { x: 100.0, y: 300.0 }, draw, hand_on)
+        assert s.filter.off != 0u32
+    }
+}

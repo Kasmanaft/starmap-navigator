@@ -1,0 +1,149 @@
+/// The expansion planner: its settings, the year that is shown, and the work that goes on between two frames.
+namespace starmap_navigator.planner
+
+pub const MOST_BUILDING: f32 = 200.0
+/// The slider goes one step farther than this, which means enough ships for all.
+pub const MOST_SHIPS: u64 = 20
+/// How long it takes to play the whole expansion, in seconds.
+const PLAY: f64 = 20.0
+/// Comparisons of stars in one slice. It takes two or three milliseconds, so a frame still fits in between.
+const SLICE: u64 = 500000
+/// This part of all years goes by until a base looks old.
+const FRESH: f64 = 0.4
+
+pub struct Planner {
+    pub open: bool = false
+    /// Where it begins. `.None` until it was opened for the first time.
+    pub start: Option<u64> = .None
+    /// Years that a new base needs before its first launch, and between two launches.
+    pub building: f32 = 20.0
+    /// Ships per launch. 0 means enough for all.
+    pub ships: u64 = 0
+    /// The year that was chosen. It can lie after the end, so it survives settings that make the expansion short.
+    pub year: f64 = 0.0
+    pub playing: bool = false
+    /// When the year moved the last time.
+    pub moved_ns: u64 = 0
+    /// The last result. It stays until the next one is ready.
+    pub spread: Option<starmap_navigator.expansion.Spread> = .None
+    pub work: Option<starmap_navigator.expansion.Work> = .None
+    /// The settings changed while it was working.
+    pub again: bool = false
+}
+
+/// Whether the map shows bases now.
+pub fn is_on(s: starmap_navigator.App) -> bool { s.planner.open }
+
+/// Opens or closes the planner. It has the map for itself, so the reach goes away.
+pub fn open(mut s: starmap_navigator.App, on: bool, mut cmds: ui.Cmds<starmap_navigator.Msg>) {
+    if on == s.planner.open { return }
+    s.planner.open = on
+    s.planner.playing = false
+    starmap_navigator.travel.show_way(mut s)
+    if !on {
+        s.planner.work = .None
+        s.planner.again = false
+        return
+    }
+    if s.planner.start.is_none() { s.planner.start = .Some(s.centre) }
+    s.planner.year = 0.0
+    s.planner.spread = .None
+    begin(mut s, mut cmds)
+    // One who asked macOS for less motion gets the end of it, and moves the slider.
+    if s.still { s.planner.year = 1.0e9 } else { play(mut s, mut cmds) }
+}
+
+/// Call this when something changed that the expansion depends on.
+pub fn again(mut s: starmap_navigator.App, mut cmds: ui.Cmds<starmap_navigator.Msg>) {
+    if !s.planner.open { return }
+    // What is being worked out gets finished first. So the map also changes while a slider moves without a stop.
+    if s.planner.work.is_some() { s.planner.again = true } else { begin(mut s, mut cmds) }
+}
+
+/// Puts the planner back as it was in a saved view. The years don't pass by themselves then.
+pub fn restore(mut s: starmap_navigator.App, on: bool, start: Option<u64>, building: f32, ships: u64, year: f64, mut cmds: ui.Cmds<starmap_navigator.Msg>) {
+    s.planner = Planner { open: on, start, building: std.f32.max(0.0, std.f32.min(MOST_BUILDING, building)), ships: if ships > MOST_SHIPS { 0 } else { ships }, year: std.f64.max(0.0, year) }
+    if on { begin(mut s, mut cmds) }
+}
+
+priv fn begin(mut s: starmap_navigator.App, mut cmds: ui.Cmds<starmap_navigator.Msg>) {
+    s.planner.again = false
+    let p = starmap_navigator.expansion.Plan { drive: starmap_navigator.engine.Drive { speed: starmap_navigator.travel.cruise(s.travel.drive), push: s.travel.drive.push }, hop: s.travel.hop, pause: s.planner.building.to_f64(), ships: s.planner.ships }
+    s.planner.work = .Some(starmap_navigator.expansion.begin(starmap_navigator.travel.places(s), starmap_navigator.travel.allowed(s), s.planner.start ?? s.centre, p))
+    work(mut s, mut cmds)
+}
+
+/// Does the next slice.
+pub fn work(mut s: starmap_navigator.App, mut cmds: ui.Cmds<starmap_navigator.Msg>) {
+    let old = s.planner.work
+    s.planner.work = .None
+    let .Some(w) = move old else { return }
+    if !w.step(SLICE) {
+        s.planner.work = .Some(move w)
+        cmds.after(std.time.millis(1), .Grow)
+        return
+    }
+    s.planner.spread = .Some(w.out)
+    if s.planner.again { begin(mut s, mut cmds) }
+}
+
+/// The end of the slider, a whole year.
+pub fn last(s: starmap_navigator.App) -> f64 { if s.planner.spread is .Some(r) { std.f64.max(1.0, std.f64.ceil(r.last())) } else { 1.0 } }
+
+/// The year on the map.
+pub fn now(s: starmap_navigator.App) -> f64 { std.f64.min(last(s), s.planner.year) }
+
+pub fn set_year(mut s: starmap_navigator.App, year: f64) {
+    s.planner.playing = false
+    s.planner.year = std.f64.max(0.0, year)
+}
+
+/// Lets the years pass, or stops them. At the end it begins again.
+pub fn play(mut s: starmap_navigator.App, mut cmds: ui.Cmds<starmap_navigator.Msg>) {
+    if s.planner.playing || s.still { s.planner.playing = false; return }
+    if s.planner.spread.is_some() && s.planner.year >= last(s) { s.planner.year = 0.0 }
+    s.planner.playing = true
+    s.planner.moved_ns = s.now_ns
+    cmds.after(std.time.millis(8), .Pass)
+}
+
+/// The next moment of playing.
+pub fn pass(mut s: starmap_navigator.App, mut cmds: ui.Cmds<starmap_navigator.Msg>) {
+    if !s.planner.playing || !s.planner.open { return }
+    let passed = if s.now_ns > s.planner.moved_ns { s.now_ns - s.planner.moved_ns } else { 0 }
+    s.planner.moved_ns = s.now_ns
+    if s.planner.spread.is_some() {
+        // After a long break, for example with the lid closed, the years go on slowly.
+        s.planner.year = now(s) + std.f64.min(passed.to_f64() / 1.0e9, 0.1) / PLAY * last(s)
+        if s.planner.year >= last(s) {
+            s.planner.year = last(s)
+            s.planner.playing = false
+            return
+        }
+    }
+    cmds.after(std.time.millis(8), .Pass)
+}
+
+/// From 0 for a base that is new to 1 for an old one. It says the colour.
+/// `year` is the one on the map, and `end` the last one.
+pub fn age(year: f64, end: f64, arrival: f64) -> f32 { ui.clamp01(((year - arrival) / (end * FRESH)).to_f32()) }
+
+/// How far a ship to this star has come, from 0 to 1. `.None` when it doesn't fly now.
+pub fn on_the_way(s: starmap_navigator.App, r: starmap_navigator.expansion.Spread, star: u64) -> Option<f32> {
+    let year = now(s)
+    if year < r.left[star] || year >= r.year[star] { return .None }
+    let ly = starmap_navigator.distance(s, r.from[star], star).to_f64()
+    .Some(ui.clamp01((starmap_navigator.engine.passed(s.travel.drive, ly, year - r.left[star]) / std.f64.max(ly, 0.000001)).to_f32()))
+}
+
+/// The bases between the start and a star, with both. Empty when no ship goes there.
+pub fn chain(r: starmap_navigator.expansion.Spread, star: u64) -> Vec<u64> {
+    if r.year[star] >= starmap_navigator.expansion.NEVER { return [] }
+    let out: Vec<u64> = [star]
+    let here = star
+    while here != r.start {
+        here = r.from[here]
+        out.push(here)
+    }
+    out
+}

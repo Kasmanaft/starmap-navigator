@@ -1,0 +1,91 @@
+/// "About the data": where the stars come from, what is missing, and whose terms apply. The sources ask for this.
+namespace starmap_navigator.panels
+
+struct Source { name: str, text: str, link: str, address: str }
+
+/// The words of the credits are those that the sources ask for. They are in data/README.md too.
+priv fn sources() -> Vec<Source> {
+    [
+        Source {
+            name: "Gaia, ESA", link: "Open cosmos.esa.int/gaia", address: "https://www.cosmos.esa.int/gaia"
+            text: "Credit: ESA, Gaia DPAC. This work has made use of data from the European Space Agency (ESA) mission Gaia (https://www.cosmos.esa.int/gaia), processed by the Gaia Data Processing and Analysis Consortium (DPAC, https://www.cosmos.esa.int/web/gaia/dpac/consortium). The list of stars: Gaia Collaboration, Smart et al. 2021, \"Gaia Early Data Release 3: The Gaia Catalogue of Nearby Stars\", through the GAVO Data Center."
+        }
+        Source {
+            name: "SIMBAD, CDS", link: "Open simbad.cds.unistra.fr", address: "https://simbad.cds.unistra.fr/simbad/"
+            text: "This research has made use of the SIMBAD database, operated at CDS, Strasbourg, France (Wenger et al. 2000, A&AS 143, 9). Contains information from SIMBAD, which is made available under the Open Database License (ODbL)."
+        }
+        Source {
+            name: "NASA Exoplanet Archive", link: "Open exoplanetarchive.ipac.caltech.edu", address: "https://exoplanetarchive.ipac.caltech.edu/"
+            text: "This research has made use of the NASA Exoplanet Archive, which is operated by the California Institute of Technology, under contract with the National Aeronautics and Space Administration under the Exoplanet Exploration Program."
+        }
+    ]
+}
+
+pub fn about(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, mut v: ui.View<starmap_navigator.Msg>) {
+    let wide: f32 = 660.0
+    let tall = std.f32.min(680.0, v.height() - 80.0)
+    let sheet = v.style(ui.Style { bg: .Some(t.panel), border_w: 1.0, border: .Some(t.outline), radius: t.radius, pad: ui.Insets { left: 24.0, top: 24.0, right: 8.0, bottom: 8.0 } })
+    v.col("about", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: tall }, gap: 12.0, style: sheet }) { mut v =>
+        v.describe_dialog()
+        v.row("top", ui.Box { align: .Center, justify: .SpaceBetween, pad: ui.Insets { left: 0.0, top: 0.0, right: 16.0, bottom: 0.0 } }) { mut v =>
+            v.row("what", ui.Box { w: .Hug }) { mut v => heading(mut v, t, "About the data", 18.0, t.text) }
+            link(mut v, t, "close", "Close", .Settings { open: false })
+        }
+        v.scroll("text", ui.Box { w: .Fill, h: .Fill, gap: 18.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 16.0, bottom: 20.0 } }) { mut v =>
+            v.col("what", ui.Box { gap: 6.0 }) { mut v =>
+                said(mut v, t, "all", "${starmap_navigator.facts.grouped(s.catalog.stars.len())} real stars and brown dwarfs within 100 light years of the Sun, and ${starmap_navigator.facts.grouped(s.catalog.planets.len())} known planets. Downloaded on 29 December 2026. The app never asks the internet for more.")
+            }
+            stop(mut v, "The data")
+            v.col("gaps", ui.Box { gap: 6.0 }) { mut v =>
+                heading(mut v, t, "What is missing", 15.0, t.text)
+                said(mut v, t, "stars", "About 10,800 stars should exist in this space. Most of the missing ones are close companions of a brighter star.")
+                said(mut v, t, "brown", "Brown dwarfs are hard to see, so there are fewer of them the farther you look: 232 within 50 light years, but only 792 within 100.")
+                said(mut v, t, "planets", "3 planets have no star in our data.")
+            }
+            stop(mut v, "What is missing")
+            v.col("guesses", ui.Box { gap: 6.0 }) { mut v =>
+                heading(mut v, t, "What is estimated", 15.0, t.text)
+                said(mut v, t, "how", "Many temperatures, sizes and masses are estimates, and the facts say so. They are typically 1 to 3.5% off. Close pairs that look like one star can seem too large and too heavy.")
+                said(mut v, t, "whose", "Typical star properties for the estimates: Pecaut and Mamajek 2013, ApJS 208, 9, with E. Mamajek's table of 16 April 2022. Masses of small stars: Mann et al. 2019.")
+            }
+            stop(mut v, "What is estimated")
+            let all = sources()
+            for i in 0..all.len() {
+                v.col_ix(i, ui.Box { gap: 4.0 }) { mut v =>
+                    heading(mut v, t, all[i].name, 15.0, t.text)
+                    said(mut v, t, "credit", all[i].text)
+                    web(mut v, t, "open", all[i].link, all[i].address)
+                }
+                stop(mut v, all[i].name)
+            }
+            v.col("terms", ui.Box { gap: 4.0 }) { mut v =>
+                heading(mut v, t, "What you may do with it", 15.0, t.text)
+                said(mut v, t, "stars", "The stars from Gaia: share them with credit, but not commercially, under CC BY-NC 3.0 IGO. So the whole app is not for commercial use either.")
+                web(mut v, t, "cc", "Open the terms of CC BY-NC 3.0 IGO", "https://creativecommons.org/licenses/by-nc/3.0/igo/")
+                said(mut v, t, "names", "The names from SIMBAD: share them with credit. Changed versions keep the same licence, ODbL 1.0.")
+                web(mut v, t, "odbl", "Open the terms of ODbL 1.0", "https://opendatacommons.org/licenses/odbl/1-0/")
+            }
+            stop(mut v, "What you may do with it")
+            v.col("app", ui.Box { gap: 4.0 }) { mut v =>
+                heading(mut v, t, "The app itself", 15.0, t.text)
+                said(mut v, t, "code", "The code is free under the MIT licence. The app is written in Blood, by Anomaly, also MIT. The fonts are under the SIL Open Font License. All licence texts are inside the app, in the folder Resources.")
+                web(mut v, t, "blood", "Open blood-lang.org", "https://blood-lang.org")
+            }
+            stop(mut v, "The app itself")
+        }
+    }
+    solid(mut v)
+}
+
+/// For the box before it: Tab stops there too, so the text can be read without a mouse. The links alone are too far apart for that.
+priv fn stop(mut v: ui.View<starmap_navigator.Msg>, name: str) {
+    v.on_input_masked(ui.InputMask.pointer()) { move _e => .Pass }
+    v.describe_label(name)
+}
+
+priv fn said(mut v: ui.View<starmap_navigator.Msg>, t: starmap_navigator.theme.Theme, key: str, text: str) { words(mut v, key, text, 14.0, t.face.plain, t.label) }
+
+/// Opens a page in the browser. The app itself loads nothing.
+priv fn web(mut v: ui.View<starmap_navigator.Msg>, t: starmap_navigator.theme.Theme, key: str, label: str, address: str) {
+    v.row("$key-place", ui.Box { w: .Fill }) { mut v => link(mut v, t, key, label, .OpenWeb { address: address.clone() }) }
+}

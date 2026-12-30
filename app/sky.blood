@@ -1,0 +1,277 @@
+/// The 3D view: turning, projecting and drawing. Everything is triangles and text,
+/// because `ui` 0.0.26 has no custom 3D view and no own shaders.
+namespace starmap_navigator.sky
+
+/// 85 degrees. The map never tips over.
+pub const STEEPEST: f32 = 1.4835299
+const TURN: f32 = 6.2831853
+/// How much of the smaller side of the map the radius fills.
+const FIT: f32 = 0.42
+/// Cosine and sine of the tilt of a planet ring, 20 degrees.
+const TILT_C: f32 = 0.93937271
+const TILT_S: f32 = -0.34289781
+
+/// `radius` is what fits on the screen, in light years, and `centre` the point that the map looks at.
+@derive(Copy)
+pub struct Eye { pub yaw: f32 = -1.9, pub pitch: f32 = 0.5, pub radius: f32 = 25.0, pub centre: math.Vec3 = math.Vec3.ZERO }
+
+/// A projected point: screen position in points, size factor, and depth (larger is farther).
+@derive(Copy)
+pub struct Dot { pub x: f32, pub y: f32, pub k: f32, pub depth: f32 }
+
+@derive(Copy)
+pub struct Turned { cy: f32, sy: f32, cp: f32, sp: f32, scale: f32, cam: f32, cx: f32, cyy: f32, centre: math.Vec3 }
+
+/// Where the centre is on the screen, how many points the radius reaches from there, and where names may be.
+@derive(Copy)
+pub struct Place { pub x: f32, pub y: f32, pub reach: f32, pub area: ui.Rect }
+
+/// In the middle of a map that has the room for itself.
+pub fn middle(w: f32, h: f32) -> Place {
+    Place { x: w * 0.5, y: h * 0.5, reach: (if w < h { w } else { h }) * FIT, area: ui.Rect.new(0.0, 0.0, w, h) }
+}
+
+/// Works out the sines once per frame, not once per star.
+pub fn turned(e: Eye, p: Place) -> Turned {
+    Turned {
+        cy: std.f32.cos(e.yaw), sy: std.f32.sin(e.yaw), cp: std.f32.cos(e.pitch), sp: std.f32.sin(e.pitch)
+        scale: p.reach / e.radius, cam: e.radius * 3.2, cx: p.x, cyy: p.y, centre: e.centre
+    }
+}
+
+pub fn Turned.dot(t: Turned, p: math.Vec3) -> Dot {
+    t.near(math.Vec3.new(p.x - t.centre.x, p.y - t.centre.y, p.z - t.centre.z))
+}
+
+/// Like `dot`, for a place that is measured from the centre of the map.
+pub fn Turned.near(t: Turned, p: math.Vec3) -> Dot {
+    let x1 = p.x * t.cy - p.y * t.sy
+    let y1 = p.x * t.sy + p.y * t.cy
+    let depth = y1 * t.cp - p.z * t.sp
+    let up = y1 * t.sp + p.z * t.cp
+    // Close to the eye and behind it there is nothing to see. The limit keeps the numbers sane.
+    let k = t.cam / std.f32.max(t.cam + depth, t.cam * 0.05)
+    Dot { x: t.cx + x1 * k * t.scale, y: t.cyy - up * k * t.scale, k, depth }
+}
+
+/// The two ends of a line in space, cut off where it would pass behind the eye. `.None` when all of it is there.
+pub fn Turned.segment(t: Turned, a: math.Vec3, b: math.Vec3) -> Option<(Dot, Dot)> {
+    let limit = t.cam * -0.9
+    let p = t.dot(a)
+    let q = t.dot(b)
+    if p.depth >= limit && q.depth >= limit { return .Some((p, q)) }
+    if p.depth < limit && q.depth < limit { return .None }
+    let k = (limit - p.depth) / (q.depth - p.depth)
+    let cut = t.dot(math.Vec3.new(a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k, a.z + (b.z - a.z) * k))
+    if p.depth < limit { .Some((cut, q)) } else { .Some((p, cut)) }
+}
+
+/// A colour between the first and the last of a scale. `at` goes from 0 to 1.
+pub fn blend(scale: [ui.Color], at: f32) -> ui.Color {
+    let x = ui.clamp01(at) * (scale.len() - 1).to_f32()
+    let i = std.num.min(x.to_u64(), scale.len() - 2)
+    let k = x - i.to_f32()
+    let a = scale[i]
+    let b = scale[i + 1]
+    ui.Color { r: a.r + (b.r - a.r) * k, g: a.g + (b.g - a.g) * k, b: a.b + (b.b - a.b) * k, a: 1.0 }
+}
+
+/// Rings every 1, 2, 5, 10 or 25 light years, so there are never many.
+pub fn ring_step(radius: f32) -> f32 {
+    if radius > 60.0 { 25.0 } else if radius > 30.0 { 10.0 } else if radius > 12.0 { 5.0 } else if radius > 6.0 { 2.0 } else { 1.0 }
+}
+
+pub fn line(mut out: Vec<ui.engine.TriInst>, ax: f32, ay: f32, bx: f32, by: f32, width: f32, ink: ui.Color, alpha: f32) {
+    let dx = bx - ax
+    let dy = by - ay
+    let n = std.f32.sqrt(dx * dx + dy * dy)
+    if n < 0.01 { return }
+    let ox = 0.0 - dy / n * width * 0.5
+    let oy = dx / n * width * 0.5
+    out.push(ui.engine.tri_solid(ax + ox, ay + oy, bx + ox, by + oy, bx - ox, by - oy, ink, alpha, ui.engine.NO_CLIP, ui.engine.TRI_SHARP_CA))
+    out.push(ui.engine.tri_solid(ax + ox, ay + oy, bx - ox, by - oy, ax - ox, ay - oy, ink, alpha, ui.engine.NO_CLIP, ui.engine.TRI_SHARP_AB))
+}
+
+/// The cheap line for crowded maps: one triangle, `wide` where it begins and pointed at the end.
+pub fn sliver(mut out: Vec<ui.engine.TriInst>, ax: f32, ay: f32, bx: f32, by: f32, wide: f32, ink: ui.Color, alpha: f32) {
+    let (dx, dy) = (bx - ax, by - ay)
+    let n = std.f32.sqrt(dx * dx + dy * dy)
+    if n < 0.01 { return }
+    let (ox, oy) = (0.0 - dy / n * wide * 0.5, dx / n * wide * 0.5)
+    out.push(ui.engine.tri_solid(ax + ox, ay + oy, bx, by, ax - ox, ay - oy, ink, alpha, ui.engine.NO_CLIP, 0u32))
+}
+
+/// A round spot with `sides` corners. With `edge` at 0 it fades out, which looks like a glow.
+pub fn spot(mut out: Vec<ui.engine.TriInst>, x: f32, y: f32, r: f32, ink: ui.Color, alpha: f32, edge: f32, sides: u64) {
+    let rim = ink.with_alpha(edge)
+    let (s, c) = std.f32.sin_cos(TURN / sides.to_f32())
+    let dx = r
+    let dy: f32 = 0.0
+    let px = x + r
+    let py = y
+    for _ in 0..sides {
+        // Turning the last corner is much cheaper than a sine for each one.
+        let nx = dx * c - dy * s
+        dy = dx * s + dy * c
+        dx = nx
+        let qx = x + dx
+        let qy = y + dy
+        out.push(ui.engine.tri_inst(x, y, px, py, qx, qy, ink, rim, rim, alpha, ui.engine.NO_CLIP, ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA))
+        px = qx
+        py = qy
+    }
+}
+
+/// The cheap mark for crowded maps: two triangles.
+pub fn speck(mut out: Vec<ui.engine.TriInst>, x: f32, y: f32, r: f32, ink: ui.Color, alpha: f32) {
+    out.push(ui.engine.tri_solid(x - r, y, x, y - r, x + r, y, ink, alpha, ui.engine.NO_CLIP, ui.engine.TRI_SHARP_CA))
+    out.push(ui.engine.tri_solid(x - r, y, x + r, y, x, y + r, ink, alpha, ui.engine.NO_CLIP, ui.engine.TRI_SHARP_AB))
+}
+
+/// The mark of a group of types. `r` is the radius of the dot that looks as big.
+pub fn shape(mut out: Vec<ui.engine.TriInst>, group: u64, x: f32, y: f32, r: f32, ink: ui.Color, alpha: f32) {
+    let wide = std.f32.max(1.2, r * 0.32)
+    match group {
+        0 => spot(mut out, x, y, r, ink, alpha, 0.95, 10)
+        1 => out.push(ui.engine.tri_solid(x, y - r * 1.40, x + r * 1.30, y + r * 0.85, x - r * 1.30, y + r * 0.85, ink, alpha, ui.engine.NO_CLIP, 0u32))
+        2 => ring(mut out, x, y, r * 1.05, wide, ink, alpha, 12)
+        3 => {
+            // Eight corners, far and near ones in turn.
+            let near = r * 0.42
+            let ways: [f32] = [0.0, -1.7, 0.7071, -0.7071, 1.7, 0.0, 0.7071, 0.7071, 0.0, 1.7, -0.7071, 0.7071, -1.7, 0.0, -0.7071, -0.7071, 0.0, -1.7]
+            for i in 0..8u64 {
+                let a = if i % 2 == 0 { r } else { near }
+                let b = if i % 2 == 0 { near } else { r }
+                out.push(ui.engine.tri_solid(x, y, x + ways[i * 2] * a, y + ways[i * 2 + 1] * a, x + ways[i * 2 + 2] * b, y + ways[i * 2 + 3] * b, ink, alpha, ui.engine.NO_CLIP, ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA))
+            }
+        }
+        4 => {
+            let a = r * 1.35
+            line(mut out, x, y - a, x + a, y, wide, ink, alpha)
+            line(mut out, x + a, y, x, y + a, wide, ink, alpha)
+            line(mut out, x, y + a, x - a, y, wide, ink, alpha)
+            line(mut out, x - a, y, x, y - a, wide, ink, alpha)
+        }
+        5 => {
+            let a = r * 0.90
+            out.push(ui.engine.tri_solid(x - a, y - a, x + a, y - a, x + a, y + a, ink, alpha, ui.engine.NO_CLIP, ui.engine.TRI_SHARP_CA))
+            out.push(ui.engine.tri_solid(x - a, y - a, x + a, y + a, x - a, y + a, ink, alpha, ui.engine.NO_CLIP, ui.engine.TRI_SHARP_AB))
+        }
+        _ => {
+            let a = r * 0.95
+            line(mut out, x - a, y - a, x + a, y + a, wide, ink, alpha)
+            line(mut out, x + a, y - a, x - a, y + a, wide, ink, alpha)
+        }
+    }
+}
+
+/// An open circle.
+pub fn ring(mut out: Vec<ui.engine.TriInst>, x: f32, y: f32, r: f32, wide: f32, ink: ui.Color, alpha: f32, sides: u64) { arc(mut out, x, y, r, 0.0, TURN, wide, ink, alpha, sides) }
+
+/// A part of a circle. Angles go clockwise from the right. The pieces share their ends, so there are no gaps between them.
+pub fn arc(mut out: Vec<ui.engine.TriInst>, x: f32, y: f32, r: f32, from: f32, to: f32, wide: f32, ink: ui.Color, alpha: f32, pieces: u64) {
+    let (s, c) = std.f32.sin_cos((to - from) / pieces.to_f32())
+    let (dy, dx) = std.f32.sin_cos(from)
+    let far = r + wide * 0.5
+    let near = r - wide * 0.5
+    for _ in 0..pieces {
+        // Turning the last corner is much cheaper than a sine for each one.
+        let nx = dx * c - dy * s
+        let ny = dx * s + dy * c
+        out.push(ui.engine.tri_solid(x + dx * far, y + dy * far, x + nx * far, y + ny * far, x + nx * near, y + ny * near, ink, alpha, ui.engine.NO_CLIP, ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA))
+        out.push(ui.engine.tri_solid(x + dx * far, y + dy * far, x + nx * near, y + ny * near, x + dx * near, y + dy * near, ink, alpha, ui.engine.NO_CLIP, ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA))
+        dx = nx
+        dy = ny
+    }
+}
+
+/// Something round, from the middle to a line of points around it. The points are x and y in turn.
+pub fn fan(mut out: Vec<ui.engine.TriInst>, x: f32, y: f32, around: [f32], ink: ui.Color, alpha: f32) {
+    let n = around.len() / 2
+    for i in 0..n {
+        let k = (i + 1) % n
+        out.push(ui.engine.tri_solid(x, y, around[i * 2], around[i * 2 + 1], around[k * 2], around[k * 2 + 1], ink, alpha, ui.engine.NO_CLIP, ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA))
+    }
+}
+
+/// A line through all points, and back to the first when it is `closed`.
+pub fn along(mut out: Vec<ui.engine.TriInst>, points: [f32], closed: bool, wide: f32, ink: ui.Color, alpha: f32) {
+    let n = points.len() / 2
+    for i in 0..(if closed { n } else { n - 1 }) {
+        let k = (i + 1) % n
+        line(mut out, points[i * 2], points[i * 2 + 1], points[k * 2], points[k * 2 + 1], wide, ink, alpha)
+    }
+}
+
+/// The outline of a cog. `tooth` is how far its teeth stand out.
+pub fn cog(x: f32, y: f32, r: f32, tooth: f32, teeth: u64, turn: f32) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(teeth * 8)
+    let step = TURN / teeth.to_f32()
+    for i in 0..teeth {
+        let a = i.to_f32() * step + turn
+        for k in 0..4u64 {
+            let (s, c) = std.f32.sin_cos(a + step * (match k { 0 => -0.30, 1 => -0.17, 2 => 0.17, _ => 0.30 }))
+            let away = if k == 1 || k == 2 { r + tooth } else { r }
+            out.push(x + c * away)
+            out.push(y + s * away)
+        }
+    }
+    out
+}
+
+/// A surface with four corners. The colours go from the first two corners to the last two.
+/// A `joined` one shares these two sides with its neighbours, so there is no gap between them.
+pub fn quad(mut out: Vec<ui.engine.TriInst>, a: (f32, f32), b: (f32, f32), c: (f32, f32), d: (f32, f32), from: ui.Color, to: ui.Color, joined: bool) {
+    let (one, two) = if joined { (ui.engine.TRI_SHARP_CA | ui.engine.TRI_SHARP_AB, ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_BC) } else { (ui.engine.TRI_SHARP_CA, ui.engine.TRI_SHARP_AB) }
+    out.push(ui.engine.tri_inst(a.0, a.1, b.0, b.1, c.0, c.1, from, from, to, 1.0, ui.engine.NO_CLIP, one))
+    out.push(ui.engine.tri_inst(a.0, a.1, c.0, c.1, d.0, d.1, from, to, to, 1.0, ui.engine.NO_CLIP, two))
+}
+
+/// An upright surface in one colour.
+pub fn block(mut out: Vec<ui.engine.TriInst>, x: f32, y: f32, w: f32, h: f32, ink: ui.Color) { quad(mut out, (x, y), (x + w, y), (x + w, y + h), (x, y + h), ink, ink, false) }
+
+/// A small tilted ring, the sign for known planets.
+pub fn planet_ring(mut out: Vec<ui.engine.TriInst>, x: f32, y: f32, r: f32, ink: ui.Color, alpha: f32, sides: u64) {
+    let (s, c) = std.f32.sin_cos(TURN / sides.to_f32())
+    let dx = r
+    let dy: f32 = 0.0
+    let px = x + r * TILT_C
+    let py = y + r * TILT_S
+    for _ in 0..sides {
+        let nx = dx * c - dy * s
+        dy = dx * s + dy * c
+        dx = nx
+        let qx = x + dx * TILT_C - dy * 0.42 * TILT_S
+        let qy = y + dx * TILT_S + dy * 0.42 * TILT_C
+        line(mut out, px, py, qx, qy, 1.0, ink, alpha)
+        px = qx
+        py = qy
+    }
+}
+
+/// Distance rings and two axes on the galactic plane through the centre. The end with the arrow
+/// points to the Milky Way's centre.
+pub fn plane(mut out: Vec<ui.engine.TriInst>, t: Turned, radius: f32, ink: ui.Color, alpha: f32) {
+    let step = ring_step(radius)
+    let r = step
+    while r <= radius + 0.001 {
+        let last = t.near(math.Vec3.new(r, 0.0, 0.0))
+        for i in 1..=96u64 {
+            let a = TURN * i.to_f32() / 96.0
+            let next = t.near(math.Vec3.new(std.f32.cos(a) * r, std.f32.sin(a) * r, 0.0))
+            line(mut out, last.x, last.y, next.x, next.y, 1.0, ink, alpha)
+            last = next
+        }
+        r += step
+    }
+    let tip = t.near(math.Vec3.new(radius, 0.0, 0.0))
+    let tail = t.near(math.Vec3.new(-radius, 0.0, 0.0))
+    let left = t.near(math.Vec3.new(0.0, -radius, 0.0))
+    let right = t.near(math.Vec3.new(0.0, radius, 0.0))
+    line(mut out, tail.x, tail.y, tip.x, tip.y, 1.0, ink, alpha)
+    line(mut out, left.x, left.y, right.x, right.y, 1.0, ink, alpha)
+    for i in 0..2u64 {
+        let side = t.near(math.Vec3.new(radius * 0.965, radius * (if i == 0 { 0.018 } else { -0.018 }), 0.0))
+        line(mut out, tip.x, tip.y, side.x, side.y, 1.5, ink, alpha * 3.0)
+    }
+}

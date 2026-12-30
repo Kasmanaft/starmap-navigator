@@ -1,0 +1,501 @@
+/// The six themes: the same features, the same state, a name for every control, and all of it without a mouse.
+namespace starmap_navigator
+
+/// One picture of a window, with nothing left from an earlier one.
+priv fn seen(s: App, size: ui.Size) -> ui.Scene<Msg> {
+    let sh = ui.FakeShell {}
+    let w = ui.Scene.open<Msg>(64, size.w, size.h)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w
+}
+
+/// The first control that VoiceOver would announce like this.
+priv fn control(w: ui.Scene<Msg>, begins: str) -> Option<ui.Id> {
+    for i in 0..w.a11y.update.nodes.len() {
+        let id = w.a11y.update.nodes[i].id
+        if w.a11y.update.nodes[i].role != .Label && w.a11y.speak(id).starts_with(begins) { return .Some(id) }
+    }
+    .None
+}
+
+/// Presses it, as VoiceOver or the space bar would. Hands back what is wrong, because only a test itself can say so.
+priv fn use_it(mut s: App, begins: str) -> str {
+    let w = seen(s, s.window)
+    let .Some(id) = control(w, begins) else { return "${starmap_navigator.theme.name(s.theme)} has no $begins" }
+    w.input_with(mut s, .Activate { id }, draw, hand_on)
+    ""
+}
+
+priv fn stroke(mut s: App, key: ui.KeyIn, mods: ui.Mods) {
+    let w = seen(s, s.window)
+    w.input_with(mut s, .Key { key, mods }, draw, hand_on)
+}
+
+/// Everything that a theme must not change, as text.
+priv fn state(s: App) -> str {
+    let t = s.travel
+    "centre ${s.centre} radius ${s.radius} zoom ${s.zoom} turned ${s.yaw} ${s.pitch} selected ${s.selected} filters ${s.filter.off} ${s.filter.planets} ${s.filter.mild} shown ${s.shown} tab ${s.tab} near ${s.near.len()} ${s.near_filtered} fact ${s.chosen} names ${s.all_names} search ${s.searching} ${s.query} ${s.answer.total} row ${s.row} typed ${s.radius_typed} ${t.typed} route ${t.from} ${t.to} hop ${t.hop} kinds ${t.kinds} goal ${t.goal} speed ${t.drive.speed} push ${t.drive.push} pause ${t.pause} stops ${t.stops.len()} engine ${t.engine_open} reach ${t.reach.is_some()} ${t.up_to} moved ${t.moved} list ${s.list.open} ${s.list.by} ${s.list.back} folded ${s.folded} settings ${s.settings} planner ${s.planner.open} ${s.planner.start} ${s.planner.building} ${s.planner.ships} ${s.planner.year} ${s.planner.playing} ${s.planner.spread.is_some()}"
+}
+
+/// A state in which nothing is as it was at the start.
+priv fn busy() -> App needs { std.sys.Fs, std.sys.Stdio } {
+    let s = journey()
+    do_it(mut s, .Pick { star: starmap_navigator.catalog.index_of(s.catalog.stars, "Tau Ceti") ?? 0 })
+    do_it(mut s, .Centre { star: s.selected })
+    do_it(mut s, .Radius { ly: 31.0 })
+    do_it(mut s, .Turn { yaw: 0.4, pitch: 0.1 })
+    do_it(mut s, .Flip { group: 5 })
+    do_it(mut s, .WithPlanets)
+    do_it(mut s, .Show { tab: .Neighbours })
+    do_it(mut s, .Hop { ly: 9.0 })
+    do_it(mut s, .Stop { kind: 1 })
+    do_it(mut s, .Goal { goal: .SmallestHops })
+    do_it(mut s, .Push { step: 3.0 })
+    do_it(mut s, .Pause { years: 2.0 })
+    do_it(mut s, .Reach { on: true })
+    do_it(mut s, .UpTo { hops: 6.0 })
+    do_it(mut s, .Engine)
+    do_it(mut s, .Stars)
+    do_it(mut s, .SortBy { by: .Name })
+    do_it(mut s, .TypeSpeed { text: "0.3" })
+    do_it(mut s, .TypeRadius { text: "4" })
+    do_it(mut s, .Search { text: "wolf" })
+    s
+}
+
+test "switching through all themes keeps everything, also unfinished text" {
+    provide { std.sys.Host } {
+        let s = busy()
+        s.still = true
+        do_it(mut s, .Building { years: 35.0 })
+        do_it(mut s, .Ships { number: 3.0 })
+        do_it(mut s, .Expansion { on: true })
+        do_it(mut s, .Year { year: 321.0 })
+        while s.planner.work.is_some() { do_it(mut s, .Grow) }
+        let before = state(s)
+        for k in [2u32, 3u32, 1u32, 4u32, 6u32, 5u32, 3u32, 6u32, 2u32, 5u32, 1u32] {
+            stroke(mut s, ui.KeyIn.Char { ch: match k { 1u32 => '1', 2u32 => '2', 3u32 => '3', 4u32 => '4', 5u32 => '5', _ => '6' } }, ui.Mods { cmd: true })
+            assert starmap_navigator.theme.number(s.theme) + 1 == k.to_u64()
+            assert state(s) == before
+        }
+    }
+}
+
+test "shapes start on only in Chart, and every theme remembers its own" {
+    let s = sample()
+    assert !s.shapes
+    do_it(mut s, .Theme { id: .Chart })
+    assert s.shapes && s.unsaved
+    do_it(mut s, .Shapes)
+    do_it(mut s, .Theme { id: .Dial })
+    assert !s.shapes
+    do_it(mut s, .Shapes)
+    do_it(mut s, .Theme { id: .Bridge })
+    assert !s.shapes
+    do_it(mut s, .Theme { id: .Chart })
+    assert !s.shapes
+    do_it(mut s, .Theme { id: .Dial })
+    assert s.shapes
+}
+
+test "no feature is missing in a theme" {
+    provide { std.sys.Host } {
+        let all = [
+            "Search stars", "Radius in light years, button", "Radius in light years, from 5 to 100, text field", "Red dwarfs, 1", "Unknown type", "Each type has its own shape", "Centred", "Start", "Route here"
+            "Distance from the Sun", "Copy all", "Neighbours", "Longest hop", "Any object", "Orange dwarfs, switch", "With planets", "Fewest hops", "Shortest way", "Smallest hops", "Ship speed", "Engine", "Reach"
+        ]
+        let s = start(starmap_navigator.samples.catalog())
+        for id in starmap_navigator.theme.all() {
+            set_theme(mut s, id)
+            for size in [ui.Size { w: 1100.0, h: 720.0 }, ui.Size { w: 1280.0, h: 820.0 }, ui.Size { w: 1720.0, h: 1100.0 }] {
+                let w = seen(s, size)
+                for k in 0..all.len() { if control(w, all[k]).is_none() { assert "${starmap_navigator.theme.name(id)}, ${size.w} wide: ${all[k]}" == "" } }
+                // Two words for the same thing, because Dial and Chart have less room.
+                assert (control(w, "Known planets").is_some() || control(w, "Only with known planets").is_some()) && (control(w, "Small, mild planets").is_some() || control(w, "Only with small, mild planets").is_some())
+            }
+        }
+    }
+}
+
+test "the same steps lead to the same place in every theme" {
+    provide { std.sys.Host } {
+        let first = ""
+        for id in starmap_navigator.theme.all() {
+            let s = start(starmap_navigator.samples.catalog())
+            s.still = true
+            set_theme(mut s, id)
+            do_it(mut s, .Search { text: "trappist-1" })
+            assert use_it(mut s, "TRAPPIST-1") == ""
+            assert use_it(mut s, "Route here") == ""
+            assert use_it(mut s, "Red dwarfs, switch") == ""
+            assert use_it(mut s, "Smallest hops") == ""
+            assert use_it(mut s, "Engine") == ""
+            assert use_it(mut s, "Reach") == ""
+            // The settings of the ship can cover the side with the star.
+            assert use_it(mut s, "Close") == ""
+            assert use_it(mut s, "Neighbours") == ""
+            assert use_it(mut s, "Swap") == ""
+            assert use_it(mut s, "Centre here") == ""
+            assert s.travel.to == .Some(s.sun) && s.way.len() > 3 && !s.travel.engine_open && s.travel.reach.is_some() && s.near.len() == 10 && s.centre == s.selected
+            if first.is_empty() { first = state(s) } else { assert state(s) == first }
+        }
+    }
+}
+
+/// Draws until nothing changes any more, as the window does.
+priv fn settle(mut s: App, mut w: ui.Scene<Msg>, mut sh: ui.FakeShell) {
+    for _ in 0..5 {
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        if !keyboard(mut s, mut w) { return }
+    }
+}
+
+/// Each control that VoiceOver finds must have a name, Tab must reach it, and a ring must show it.
+priv fn check_controls(mut s: App, size: ui.Size) -> str {
+    let w = seen(s, size)
+    let controls: Vec<ui.Id> = []
+    let names: Vec<str> = []
+    for i in 0..w.a11y.update.nodes.len() {
+        let n = w.a11y.update.nodes[i]
+        if n.role != .Button && n.role != .Switch && n.role != .TextField && n.role != .RadioButton && n.role != .ListItem { continue }
+        if n.label_len == 0u32 { return "no name in ${starmap_navigator.theme.name(s.theme)}: ${w.a11y.speak(n.id)}" }
+        controls.push(n.id)
+        names.push(w.a11y.speak(n.id))
+    }
+    assert controls.len() > 4
+    let reached: Vec<ui.Id> = []
+    let sh = ui.FakeShell {}
+    // One round and a bit more. The map is a stop too, and so is each part of the credits.
+    for k in 0..controls.len() + 12 {
+        w.input_with(mut s, .Key { key: .Tab }, draw, hand_on)
+        settle(mut s, mut w, mut sh)
+        reached.push(w.focused())
+        let says = w.a11y.speak(w.focused())
+        if says.starts_with("group") || says.starts_with("list") || says.is_empty() { return "Tab stops at something without a name in ${starmap_navigator.theme.name(s.theme)}: ${says}" }
+        let .Some(r) = s.ring else { return "no ring in ${starmap_navigator.theme.name(s.theme)} around ${says}" }
+        if r.at.y + r.at.h > size.h + 1.0 || r.at.x + r.at.w > size.w + 1.0 { return "the ring is outside of the window around ${says}" }
+    }
+    // And back again, one by one.
+    for k in 1..6u64 {
+        w.input_with(mut s, .Key { key: .Tab, mods: ui.Mods { shift: true } }, draw, hand_on)
+        settle(mut s, mut w, mut sh)
+        if w.focused() != reached[reached.len() - 1 - k] { return "Shift-Tab in ${starmap_navigator.theme.name(s.theme)} does not go back to ${w.a11y.speak(reached[reached.len() - 1 - k])}" }
+    }
+    let missed: Vec<str> = []
+    for i in 0..controls.len() {
+        // The last row of the list can be cut off. Tab leaves it out, and the arrow keys go there.
+        if names[i].contains(", list item") { continue }
+        let found = false
+        for k in 0..reached.len() { if reached[k] == controls[i] { found = true } }
+        if !found { missed.push(names[i].clone()) }
+    }
+    if missed.is_empty() { "" } else { "Tab, ${starmap_navigator.theme.name(s.theme)}, ${size.w} wide: ${std.text.join(missed, " | ")}" }
+}
+
+test "every control has a name for VoiceOver and can be reached with Tab" {
+    provide { std.sys.Host } {
+        for id in starmap_navigator.theme.all() {
+            for size in [ui.Size { w: 1100.0, h: 720.0 }, ui.Size { w: 1440.0, h: 900.0 }] {
+                let s = journey()
+                s.window = size
+                set_theme(mut s, id)
+                assert check_controls(mut s, size) == ""
+                do_it(mut s, .Show { tab: .Neighbours })
+                do_it(mut s, .Reach { on: true })
+                do_it(mut s, .Engine)
+                do_it(mut s, .Stars)
+                assert check_controls(mut s, size) == ""
+                do_it(mut s, .Hop { ly: 4.0 })
+                do_it(mut s, .Fold)
+                assert check_controls(mut s, size) == ""
+                do_it(mut s, .Settings { open: true })
+                assert check_controls(mut s, size) == ""
+            }
+        }
+    }
+}
+
+test "scrolling the facts in Dial does not change the radius, and beside them the wheel still does" {
+    provide { std.sys.Host } {
+        let s = journey()
+        set_theme(mut s, .Dial)
+        let w = seen(s, s.window)
+        let area = control(w, "scroll area") ?? ui.Id.none()
+        w.input_with(mut s, .Wheel { x: s.window.w - 150.0, y: 350.0, dy: 40.0 }, draw, hand_on)
+        assert s.radius == 25.0 && w.scroll_of(area) == 40.0
+        w.input_with(mut s, .Wheel { x: s.window.w * 0.5, y: 350.0, dy: 400.0 }, draw, hand_on)
+        assert s.radius > 25.0 && w.scroll_of(area) == 40.0
+    }
+}
+
+test "the settings: keys, a click beside the sheet, and no way behind it" {
+    provide { std.sys.Host } {
+        let s = journey()
+        for id in starmap_navigator.theme.all() {
+            set_theme(mut s, id)
+            stroke(mut s, ui.KeyIn.Char { ch: ',' }, ui.Mods { cmd: true })
+            assert s.settings
+            assert control(seen(s, s.window), "Longest hop").is_none()
+            // The theme can be switched with the keys while the sheet is open.
+            stroke(mut s, ui.KeyIn.Char { ch: '3' }, ui.Mods { cmd: true })
+            assert s.theme == .Chart && s.settings
+            assert use_it(mut s, "Dial, Command-2") == ""
+            assert s.theme == .Dial && s.settings
+            stroke(mut s, .Escape, ui.Mods {})
+            assert !s.settings
+            do_it(mut s, .Settings { open: true })
+            let w = seen(s, s.window)
+            let before = state(s)
+            w.input_with(mut s, .Down { x: s.window.w * 0.5, y: s.window.h * 0.5 - 100.0 }, draw, hand_on)
+            w.input_with(mut s, .Wheel { x: s.window.w * 0.5, y: s.window.h * 0.5, dy: 50.0 }, draw, hand_on)
+            assert state(s) == before
+            w.input_with(mut s, .Down { x: 300.0, y: 120.0 }, draw, hand_on)
+            assert !s.settings
+        }
+    }
+}
+
+test "the credits: they name every source, and every link can be reached with Tab, in every theme" {
+    provide { std.sys.Host } {
+        for id in starmap_navigator.theme.all() { for size in [ui.Size { w: 1100.0, h: 720.0 }, ui.Size { w: 1440.0, h: 900.0 }] {
+            let s = journey()
+            s.window = size
+            set_theme(mut s, id)
+            do_it(mut s, .Settings { open: true })
+            assert check_controls(mut s, size) == ""
+            assert use_it(mut s, "About the data") == ""
+            assert s.settings && s.about
+            assert check_controls(mut s, size) == ""
+            // Tab and Return alone open each page.
+            let w = seen(s, size)
+            let sh = ui.FakeShell {}
+            let opened: Vec<str> = []
+            for _ in 0..20 {
+                w.input_with(mut s, .Key { key: .Tab }, draw, hand_on)
+                settle(mut s, mut w, mut sh)
+                if !w.a11y.speak(w.focused()).starts_with("Open ") { continue }
+                w.input_with(mut s, .Key { key: .Enter }, draw, hand_on)
+                if !opened.contains(s.to_open) { opened.push(s.to_open.clone()) }
+            }
+            for part in ["esa.int/gaia", "simbad.cds", "exoplanetarchive", "by-nc/3.0/igo", "odbl", "blood-lang.org"] {
+                let found = false
+                for i in 0..opened.len() { if opened[i].starts_with("https://") && opened[i].contains(part) { found = true } }
+                assert if found { "" } else { "no $part" } == ""
+            }
+            stroke(mut s, .Escape, ui.Mods {})
+            assert !s.settings && !s.about
+        } }
+    }
+}
+
+/// Where the ring of Dial is for this radius.
+priv fn on_the_ring(s: App, ly: f32) -> (f32, f32) {
+    let p = starmap_navigator.theme.place(s, s.window)
+    let a = (-150.0 + (ly - LEAST_RADIUS) / (MOST_RADIUS - LEAST_RADIUS) * 300.0) * 0.017453293
+    (p.x + std.f32.sin(a) * p.reach / 0.86, p.y - std.f32.cos(a) * p.reach / 0.86)
+}
+
+test "the ring of Dial: a click, a drag that never jumps over the gap, and the keys" {
+    let s = sample()
+    do_it(mut s, .Theme { id: .Dial })
+    let w = ui.Scene.open<Msg>(64, s.window.w, s.window.h)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let (x, y) = on_the_ring(s, 70.0)
+    w.input_with(mut s, .Down { x, y }, draw, hand_on)
+    assert s.radius == 70.0 && s.turning
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    // Slowly to the end, and on through the gap: it stays at 100.
+    for ly in [80.0f32, 90.0, 99.0, 104.0, 108.0] {
+        let (mx, my) = on_the_ring(s, ly)
+        w.input_with(mut s, .Move { x: mx, y: my }, draw, hand_on)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    }
+    assert s.radius == 100.0
+    let (bx, by) = on_the_ring(s, 12.0)
+    w.input_with(mut s, .Move { x: bx, y: by }, draw, hand_on)
+    assert s.radius == 100.0
+    w.input_with(mut s, .Up { x: bx, y: by }, draw, hand_on)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    // The map didn't turn, and nothing else was selected.
+    assert !s.turning && s.yaw == -1.9 && s.selected == s.sun
+    stroke(mut s, ui.KeyIn.Char { ch: '[' }, ui.Mods {})
+    assert s.radius == 99.0
+    stroke(mut s, ui.KeyIn.Char { ch: ']' }, ui.Mods { opt: true })
+    assert s.radius == 100.0
+}
+
+test "the knob of the ring can be used with the arrow keys" {
+    let s = sample()
+    do_it(mut s, .Theme { id: .Dial })
+    let w = seen(s, s.window)
+    w.input_with(mut s, .Focus { id: control(w, "Radius in light years") ?? ui.Id.none() }, draw, hand_on)
+    w.input_with(mut s, .Key { key: .Right }, draw, hand_on)
+    assert s.radius == 26.0
+    w.input_with(mut s, .Key { key: .Down }, draw, hand_on)
+    w.input_with(mut s, .Key { key: .Left }, draw, hand_on)
+    assert s.radius == 24.0
+}
+
+test "a control that the list or the settings cover lets go of the keyboard" {
+    for id in starmap_navigator.theme.all() {
+        // Chart has its list beside everything else.
+        let keys: Vec<bool> = if id == .Chart { [true] } else { [false, true] }
+        for comma in keys {
+            let s = sample()
+            do_it(mut s, .Theme { id })
+            let sh = ui.FakeShell {}
+            let w = seen(s, s.window)
+            w.input_with(mut s, .Focus { id: control(w, "Longest hop, 10 ly") ?? ui.Id.none() }, draw, hand_on)
+            w.input_with(mut s, .Key { key: .Right }, draw, hand_on)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+            // It may first have to be scrolled into view.
+            for _ in 0..3u64 {
+                let _ = keyboard(mut s, mut w)
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+            }
+            assert (if starmap_navigator.follow.ring(w).is_some() { "" } else { starmap_navigator.theme.name(id) }) == ""
+            w.input_with(mut s, .Key { key: ui.KeyIn.Char { ch: if comma { ',' } else { 'l' } }, mods: ui.Mods { cmd: comma } }, draw, hand_on)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+            assert if comma { s.settings } else { s.list.open }
+            assert w.focused().is_none()
+            assert starmap_navigator.follow.ring(w).is_none()
+        }
+    }
+}
+
+test "the radius can be typed, and the map waits while a number is unfinished" {
+    let s = sample()
+    do_it(mut s, .TypeRadius { text: "1" })
+    assert s.radius == 25.0 && s.radius_typed == "1"
+    do_it(mut s, .TypeRadius { text: "15 ly" })
+    assert s.radius == 15.0 && s.radius_typed == "15"
+    do_it(mut s, .TypeRadius { text: "400" })
+    assert s.radius == 15.0
+    do_it(mut s, .RadiusTyped)
+    assert s.radius == 15.0 && s.radius_typed == ""
+}
+
+test "arrow keys turn the map, and never tip it over" {
+    let s = sample()
+    stroke(mut s, .Right, ui.Mods {})
+    assert s.yaw > -1.9 && s.pitch == 0.5
+    for _ in 0..60 { stroke(mut s, .Down, ui.Mods {}) }
+    assert s.pitch == starmap_navigator.sky.STEEPEST
+    stroke(mut s, .Up, ui.Mods {})
+    assert s.pitch < starmap_navigator.sky.STEEPEST && s.selected == s.sun
+}
+
+test "below 1280 points, the side with the star can be folded away" {
+    let s = sample()
+    for id in starmap_navigator.theme.all() {
+        set_theme(mut s, id)
+        s.window = ui.Size { w: 1279.0, h: 800.0 }
+        let before = starmap_navigator.theme.place(s, s.window).area.w
+        assert use_it(mut s, "Hide") == ""
+        assert s.folded && control(seen(s, s.window), "Copy all").is_none() && starmap_navigator.theme.place(s, if id == .Dial { s.window } else { ui.Size { w: before + 300.0, h: 500.0 } }).area.w > before
+        assert use_it(mut s, "Show facts") == ""
+        assert !s.folded
+        stroke(mut s, ui.KeyIn.Char { ch: 'i' }, ui.Mods {})
+        assert s.folded
+        // In a wide window it is always there.
+        s.window = ui.Size { w: 1280.0, h: 800.0 }
+        assert control(seen(s, s.window), "Copy all").is_some()
+        stroke(mut s, ui.KeyIn.Char { ch: 'i' }, ui.Mods {})
+        assert s.folded
+        s.folded = false
+    }
+}
+
+test "the star list: sorting, the arrow keys and the drawer" {
+    provide { std.sys.Host } {
+        let s = start(starmap_navigator.samples.catalog())
+        // Closed, it costs nothing.
+        assert s.list.rows.is_empty()
+        stroke(mut s, ui.KeyIn.Char { ch: 'l' }, ui.Mods {})
+        assert s.list.open && s.list.rows.len() == s.shown && s.list.rows[0] == s.sun
+        assert use_it(mut s, "Sort by temperature") == ""
+        assert s.catalog.stars[s.list.rows[0]].name == "Sirius B"
+        // Those without a temperature are last, both ways.
+        assert s.catalog.stars[s.list.rows[s.shown - 1]].temperature.n.is_none()
+        assert use_it(mut s, "Sort by temperature") == ""
+        assert s.catalog.stars[s.list.rows[0]].temperature.n.is_some() && s.catalog.stars[s.list.rows[s.shown - 1]].temperature.n.is_none()
+        assert use_it(mut s, "Sort by known planets") == ""
+        assert s.list.rows[0] == s.sun
+        assert use_it(mut s, "Sort by distance") == ""
+        // Filters and the radius change the list too.
+        do_it(mut s, .Only { group: 4 })
+        assert s.list.rows.len() == s.shown && s.catalog.stars[s.list.rows[0]].name == "Sirius B"
+        do_it(mut s, .AllTypes)
+        do_it(mut s, .Radius { ly: 100.0 })
+        assert s.list.rows.len() == s.catalog.stars.len()
+        for id in starmap_navigator.theme.all() {
+            set_theme(mut s, id)
+            do_it(mut s, .Pick { star: s.sun })
+            let w = seen(s, s.window)
+            let sh = ui.FakeShell {}
+            let tall = starmap_navigator.theme.list_tall(s, s.window)
+            w.input_with(mut s, .Focus { id: control(w, "Sun, Yellow star, 0.00") ?? ui.Id.none() }, draw, hand_on)
+            for _ in 0..40 {
+                w.input_with(mut s, .Key { key: .Down }, draw, hand_on)
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+            }
+            assert s.selected == s.order[40].star && s.list.at > 0.0
+            // The row with the keyboard is the one that is selected, and it is visible.
+            assert w.a11y.speak(w.focused()).starts_with(s.catalog.stars[s.selected].name) && 40.0 * starmap_navigator.stars.ROW < s.list.at + tall
+            w.input_with(mut s, .Key { key: .End }, draw, hand_on)
+            assert s.selected == s.order[s.order.len() - 1].star && s.list.at == starmap_navigator.stars.most(s.list.rows.len(), tall)
+        }
+        set_theme(mut s, .Bridge)
+        stroke(mut s, .Escape, ui.Mods {})
+        assert !s.list.open && s.list.rows.is_empty()
+    }
+}
+
+test "the menus of macOS stand for the same messages" {
+    let s = sample()
+    for k in 1u32..=5u32 {
+        let .Some(m) = from_menu(k) else { continue }
+        do_it(mut s, move m)
+        assert starmap_navigator.theme.number(s.theme) + 1 == k.to_u64()
+    }
+    assert from_menu(10u32) is .Some(.Settings { open: true })
+    assert from_menu(11u32) is .Some(.Stars) && from_menu(12u32) is .Some(.OpenSearch)
+    assert from_menu(13u32) is .Some(.WriteNote) && from_menu(14u32) is .Some(.Shelf { open: true }) && from_menu(15u32) is .Some(.SaveView) && from_menu(16u32) is .Some(.About)
+    assert from_menu(0u32).is_none() && from_menu(6u32) is .Some(.Theme { id: .Blood }) && from_menu(7u32).is_none()
+}
+
+test "in Dial, a star under the texts can't be clicked" {
+    provide { std.sys.Host } {
+        let s = journey()
+        set_theme(mut s, .Dial)
+        let size = s.window
+        let p = starmap_navigator.theme.place(s, size)
+        let all = starmap_navigator.map.spots(s, starmap_navigator.sky.turned(starmap_navigator.map.eye(s), p), size.w, size.h)
+        let hidden: u64 = 0
+        for i in 0..all.len() {
+            let q = all[i]
+            if q.y > p.area.y + p.area.h + 12.0 { hidden += 1; assert starmap_navigator.map.hit(s, q.x, q.y, size).is_empty() }
+        }
+        assert hidden > 0 && !starmap_navigator.map.hit(s, p.x, p.y, size).is_empty()
+    }
+}
+
+test "every theme shows the stops of a route in a strip, and a click on one selects it" {
+    provide { std.sys.Host } {
+        for id in starmap_navigator.theme.all() {
+            for size in [ui.Size { w: 1100.0, h: 720.0 }, ui.Size { w: 1440.0, h: 900.0 }, ui.Size { w: 1920.0, h: 1080.0 }] {
+                let s = journey()
+                s.window = size
+                set_theme(mut s, id)
+                let stop = s.travel.stops[1]
+                let name = s.catalog.stars[stop].name.clone()
+                // The numbers of the strip lie between the stops, so a stop says only its own name and years.
+                assert use_it(mut s, "$name year 43.6") == ""
+                assert s.selected == stop && s.travel.to.is_some()
+                assert control(seen(s, size), "Swap").is_some() && control(seen(s, size), "Sun start").is_some()
+            }
+        }
+    }
+}

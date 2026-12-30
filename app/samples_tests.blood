@@ -1,0 +1,25 @@
+/// Small star maps for the tests, and the real one.
+namespace starmap_navigator.samples
+
+pub fn star(name: str, x: f32, y: f32, z: f32) -> starmap_navigator.catalog.Star {
+    let value = starmap_navigator.catalog.Value { n: .Some(0.2), source: "estimate" }
+    starmap_navigator.catalog.Star {
+        id: name.clone(), name: name.clone(), other_names: "", spectral_type: "", spectral_type_estimate: "", kind: .Red
+        distance_ly: .None, distance_error_ly: .None, at: math.Vec3.new(x, y, z), equatorial: math.Vec3.new(x, y, z)
+        temperature: value.clone(), radius: value.clone(), mass: value.clone(), age: value.clone(), light_output: .None
+        ink: ui.Color.srgb(255, 173, 102, 1.0), planets: 1, mild_planets: 0, worlds: [], system: "", objects_in_system: 1
+        brightness: .None, colour_index: .None, radial_velocity: .None, ra_deg: .None, dec_deg: .None, motion_ra: .None, motion_dec: .None, notes: ""
+    }
+}
+
+pub fn app(move stars: Vec<starmap_navigator.catalog.Star>) -> starmap_navigator.App {
+    starmap_navigator.start(starmap_navigator.catalog.Catalog { stars, planets: [] })
+}
+
+/// The real data files.
+pub fn catalog() -> starmap_navigator.catalog.Catalog needs { std.sys.Fs, std.sys.Stdio } {
+    starmap_navigator.catalog.open("../data") catch {
+        std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("Cannot read $path"); starmap_navigator.catalog.Catalog { stars: [], planets: [] } }
+        e => { std.sys.Stdio.eprintln(starmap_navigator.catalog.explain(e)); starmap_navigator.catalog.Catalog { stars: [], planets: [] } }
+    }
+}

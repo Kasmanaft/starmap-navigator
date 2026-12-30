@@ -1,0 +1,1744 @@
+/// The panels that every theme places. They show the state and send messages, and never keep anything.
+namespace starmap_navigator.panels
+
+const THUMB: f32 = 16.0
+
+/// Room between the lines. Archivo's own lines are so low that `ui` would count one too few and cut the text.
+pub fn font(size: f32, face: u8) -> ui.Font {
+    if face < starmap_navigator.theme.faces(.Chart).plain { return sized(size, face) }
+    ui.Font { line_height: std.f32.round(real(size, face) * 1.25), ..sized(size, face) }
+}
+
+/// The size of the letters in points. `size` is meant for the letters of Bridge, and other fonts look smaller at the same size.
+pub fn real(size: f32, face: u8) -> f32 {
+    let k = starmap_navigator.theme.scale(face)
+    if k == 1.0 { size } else { std.f32.round(size * k) }
+}
+
+pub fn sized(size: f32, face: u8) -> ui.Font { ui.Font.sized(real(size, face), face) }
+
+pub fn aligned(size: f32, face: u8, align: ui.TextAlign) -> ui.Font { ui.Font.aligned(real(size, face), face, align) }
+
+/// The air over one line of text in a button that is `tall` points high. `usual` is the right one for the fonts that need no scale.
+pub fn over(tall: f32, size: f32, face: u8, usual: f32) -> f32 {
+    if face < starmap_navigator.theme.faces(.Dark).plain { usual } else { std.f32.max(0.0, (tall - real(size, face) * starmap_navigator.theme.line_box(face)) * 0.5) }
+}
+
+/// Labels of Green are in capital letters, as on old screens. VoiceOver still gets the usual ones.
+pub fn upper(t: starmap_navigator.theme.Theme, text: str) -> str { if t.caps { std.text.ascii_upper_str(text) } else { text.clone() } }
+
+/// Labels of Blood begin with a small letter. Not for names of stars.
+pub fn low(t: starmap_navigator.theme.Theme, text: str) -> str {
+    if !t.lower || text.len() < 2 || text.byte(0) < 65u8 || text.byte(0) > 90u8 || (text.byte(1) >= 65u8 && text.byte(1) <= 90u8) { return text.clone() }
+    let first = std.text.ascii_lower_str(text[0..1].clone())
+    let rest = text[1..text.len()].clone()
+    "$first$rest"
+}
+
+/// A label in the letters that the theme wants.
+pub fn caps(t: starmap_navigator.theme.Theme, text: str) -> str { if t.caps { upper(t, text) } else { low(t, text) } }
+
+/// Whether VoiceOver needs the usual words, because the ones on the screen are written differently.
+priv fn is_other(t: starmap_navigator.theme.Theme) -> bool { t.caps || t.lower }
+
+/// The title of a part. Blood has letters of their own for it.
+priv fn heading(mut v: ui.View<starmap_navigator.Msg>, t: starmap_navigator.theme.Theme, text: str, size: f32, ink: ui.Color) {
+    if t.look == .Stamp { words(mut v, "text", std.text.ascii_upper_str(text), size + 2.0, t.face.mono_strong, t.text); v.describe_label(text) } else { words(mut v, "text", text, size, t.face.strong, ink) }
+    v.describe_heading()
+}
+
+/// The colours of a button: its surface, its outline and its words.
+@derive(Copy)
+struct Coat { base: ui.Color, line: ui.Color, ink: ui.Color }
+
+/// How a button looks that can be on. `usual` is for the flat themes.
+priv fn coat(t: starmap_navigator.theme.Theme, on: bool, usual: Coat) -> Coat {
+    match t.look {
+        .Brass => if on { Coat { base: t.lit, line: t.outline, ink: t.on_lit } } else { Coat { base: t.ground, line: t.outline, ink: t.text } }
+        .Tube => if on { Coat { base: t.accent, line: t.accent, ink: t.on_accent } } else { Coat { base: t.ground, line: t.quiet, ink: t.accent } }
+        _ => usual
+    }
+}
+
+pub fn words(mut v: ui.View<starmap_navigator.Msg>, key: str, text: str, size: f32, face: u8, ink: ui.Color) {
+    let st = v.style(ui.Style { font: font(size, face), color: .Some(ink) })
+    v.text(key, text, st)
+}
+
+pub fn rule(mut v: ui.View<starmap_navigator.Msg>, key: str, ink: ui.Color, lying: bool) {
+    let st = v.style(ui.Style { bg: .Some(ink) })
+    let one: ui.Sizing = .Fixed { pt: 1.0 }
+    v.rect(key, ui.Box { w: if lying { .Fill } else { one }, h: if lying { one } else { .Fill }, style: st })
+}
+
+/// Makes the row before it, a part of the title bar, react to a double click like other Mac apps.
+pub fn title_bar(mut v: ui.View<starmap_navigator.Msg>) {
+    v.on_input_masked(ui.InputMask.pointer()) { move e =>
+        match e.kind {
+            .Down { button, clicks } => if button == .Left && clicks == 2u32 { .Send(.TitleBar) } else { .Pass }
+            _ => .Pass
+        }
+    }
+}
+
+pub fn title(t: starmap_navigator.theme.Theme, mut v: ui.View<starmap_navigator.Msg>) {
+    v.row("title", ui.Box { w: .Hug }) { mut v => words(mut v, "name", caps(t, "Starmap Navigator"), t.title_size, t.face.title, t.title_ink) }
+}
+
+/// `strong` buttons are filled with the accent colour. Stamps need to know how `wide` they are, unless they are as wide as their words.
+pub fn button(mut v: ui.View<starmap_navigator.Msg>, t: starmap_navigator.theme.Theme, key: str, label: str, w: ui.Sizing, strong: bool, move msg: starmap_navigator.Msg, wide: f32 = 0.0) {
+    if t.look == .Stamp {
+        let own = if wide > 0.0 { wide } else { label.len().to_f32() * starmap_navigator.theme_blood.LETTER * 13.0 + 24.0 }
+        starmap_navigator.theme_blood.plate(mut v, t, key, label, .Fixed { pt: own }, own, 32.0, 13.0, strong, move msg)
+        return
+    }
+    let c = coat(t, strong, Coat { base: if strong { t.accent } else { t.base }, line: t.outline, ink: if strong { t.on_accent } else { t.accent } })
+    let tall: f32 = if t.look == .Brass { 34.0 } else { 36.0 }
+    let face = if t.look == .Brass { t.face.plain } else { t.face.strong }
+    let st = v.style(ui.Style {
+        bg: .Some(c.base), hover_bg: .Some(ui.Color.over_srgb(c.base, t.text, 0.10)), pressed_bg: .Some(ui.Color.over_srgb(c.base, t.text, 0.20))
+        border_w: if strong && t.look == .Plain { 0.0 } else { t.edge }, border: .Some(c.line), radius: t.corner(36.0)
+        color: .Some(c.ink), font: sized(14.0, face)
+        pad: ui.Insets.xy(12.0, over(tall, 14.0, face, 9.0)), text_align: .Some(.Center)
+    })
+    v.button_box(key, caps(t, label), w, .Fixed { pt: tall }, st, move msg)
+    if is_other(t) { v.describe_label(label) }
+}
+
+/// One of a few buttons that share a line.
+pub fn act(mut v: ui.View<starmap_navigator.Msg>, t: starmap_navigator.theme.Theme, key: str, label: str, ink: ui.Color, on_ink: ui.Color, strong: bool, move msg: starmap_navigator.Msg, wide: f32 = 0.0) {
+    if t.look == .Stamp { starmap_navigator.theme_blood.plate(mut v, t, key, label, .Fixed { pt: wide }, wide, 36.0, 13.0, strong, move msg); return }
+    let base = if strong { ink } else { t.base }
+    let st = v.style(ui.Style {
+        bg: .Some(base), hover_bg: .Some(ui.Color.over_srgb(base, t.text, 0.10)), pressed_bg: .Some(ui.Color.over_srgb(base, t.text, 0.20))
+        border_w: t.edge, border: .Some(ink), radius: t.corner(36.0), color: .Some(if strong { on_ink } else { ink })
+        font: sized(13.0, t.face.strong), pad: ui.Insets.xy(if t.look == .Plain { 4.0 } else { 2.0 }, over(36.0, 13.0, t.face.strong, 9.5)), text_align: .Some(.Center)
+    })
+    v.button_box(key, caps(t, label), .Fill, .Fixed { pt: 36.0 }, st, move msg)
+    if is_other(t) { v.describe_label(label) }
+}
+
+/// A small button that stays pressed.
+priv fn chip(mut v: ui.View<starmap_navigator.Msg>, t: starmap_navigator.theme.Theme, key: str, label: str, on: bool, move msg: starmap_navigator.Msg, wide: f32 = 0.0) {
+    if t.look == .Stamp { starmap_navigator.theme_blood.plate(mut v, t, key, label, .Fixed { pt: wide }, wide, 32.0, 13.0, on, move msg); v.describe_switch(on); return }
+    let c = coat(t, on, Coat { base: if on { t.route } else { t.panel }, line: if on { t.route } else { t.route_line }, ink: if on { t.on_route } else { t.text } })
+    let tall: f32 = if t.look == .Brass { 34.0 } else { 28.0 }
+    let size: f32 = if t.look == .Brass { 14.0 } else { 13.0 }
+    let st = v.style(ui.Style {
+        bg: .Some(c.base), hover_bg: .Some(ui.Color.over_srgb(c.base, t.text, 0.10)), pressed_bg: .Some(ui.Color.over_srgb(c.base, t.text, 0.20))
+        border_w: t.edge, border: .Some(c.line), radius: t.corner(28.0), color: .Some(c.ink)
+        font: sized(size, t.face.plain), pad: ui.Insets.xy(4.0, over(tall, size, t.face.plain, 5.0)), text_align: .Some(.Center)
+    })
+    v.button_box(key, label, .Fill, .Fixed { pt: tall }, st, move msg)
+    v.describe_switch(on)
+}
+
+/// Which star the map is centred on, and the way back to the Sun.
+pub fn centre(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, mut v: ui.View<starmap_navigator.Msg>) {
+    v.row("centre", ui.Box { w: .Hug, align: .Center, gap: 14.0 }) { mut v =>
+        words(mut v, "what", low(t, "Centre"), 14.0, t.face.plain, t.quiet)
+        words(mut v, "name", s.catalog.stars[s.centre].name, 14.0, t.face.strong, t.text)
+        if s.centre != s.sun { button(mut v, t, "home", "Back to the Sun", .Hug, false, .Centre { star: s.sun }) }
+    }
+}
+
+/// What a slider goes through. `limit` puts a mark on the track.
+@derive(Copy)
+pub struct Track { pub min: f32, pub max: f32, pub step: f32 = 1.0, pub big: f32 = 10.0, pub limit: Option<f32> = .None, pub ink: ui.Color }
+
+/// A slider that works with the pointer, the arrow keys and VoiceOver.
+pub fn slider(mut v: ui.View<starmap_navigator.Msg>, t: starmap_navigator.theme.Theme, key: str, label: str, value: f32, k: Track, w: f32, send: |f32| -> starmap_navigator.Msg) {
+    let (min, max) = (k.min, k.max)
+    let travel = w - THUMB
+    let along = ui.clamp01((value - min) / std.f32.max(max - min, 0.001)) * travel
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 26.0 } }) { mut v =>
+        let limit: Option<f32> = if k.limit is .Some(at) { .Some(ui.clamp01((at - min) / (max - min)) * travel + THUMB * 0.5) } else { .None }
+        if t.look == .Plain {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 11.0, w, 4.0), fill: t.outline, radius: 2.0 })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 11.0, along + THUMB * 0.5, 4.0), fill: k.ink, radius: 2.0 })
+            if limit is .Some(x) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - 1.0, 3.0, 2.0, 20.0), fill: t.route, radius: 0.0 }) }
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(along, 5.0, THUMB, THUMB), fill: k.ink, radius: THUMB * 0.5, border_w: 2.0, border_color: t.base })
+        } else {
+            let out = track(t, w, along + THUMB * 0.5, limit)
+            v.tris(out.view_of())
+        }
+        let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+        let more = std.f32.min(max, value + k.step)
+        v.button_box("grip", "", .Fill, .Fill, clear, send(more))
+        v.describe_label(label)
+        v.describe_range(value, min, max, true, true)
+        v.on_drag { e =>
+            if e.kind is .Cancel { .None } else {
+                let part = ui.clamp01((e.x - e.rect.x - THUMB * 0.5) / travel)
+                let next = std.f32.min(max, min + std.f32.round(part * (max - min) / k.step) * k.step)
+                if next == value { .None } else { .Some(send(next)) }
+            }
+        }
+        keys(mut v, value, k, send)
+    }
+}
+
+/// A slider that is no flat line: a brass ruler with a red eye, blocks of light, a slit with a key in it, or a bar in halftone.
+priv fn track(t: starmap_navigator.theme.Theme, w: f32, x: f32, limit: Option<f32>) -> Vec<ui.engine.TriInst> {
+    let out: Vec<ui.engine.TriInst> = []
+    match t.look {
+        .Tube => {
+            for i in 0..(w / 8.0).to_u64() { starmap_navigator.sky.block(mut out, i.to_f32() * 8.0, 6.0, 4.0, 14.0, t.outline) }
+            if limit is .Some(at) { starmap_navigator.sky.block(mut out, at - 1.0, 1.0, 2.0, 24.0, t.route) }
+            starmap_navigator.sky.block(mut out, x - 6.0, 1.0, 12.0, 24.0, t.accent)
+        }
+        .Stamp => {
+            starmap_navigator.theme_blood.halftone(mut out, 0.0, 6.0, x, 14.0, [t.lit])
+            starmap_navigator.theme_blood.hatch(mut out, x, 6.0, w - x, 14.0)
+            if limit is .Some(at) { starmap_navigator.sky.block(mut out, at - 1.0, 2.0, 2.0, 22.0, t.quiet) }
+            starmap_navigator.sky.block(mut out, x - 2.0, 1.0, 4.0, 24.0, t.text)
+        }
+        .Keys => {
+            starmap_navigator.sky.block(mut out, 0.0, 10.0, w, 6.0, t.line)
+            if limit is .Some(at) { starmap_navigator.sky.block(mut out, at - 1.0, 3.0, 2.0, 20.0, t.route) }
+            starmap_navigator.sky.block(mut out, x - 8.0, 2.0, 16.0, 22.0, t.line)
+            starmap_navigator.sky.block(mut out, x - 6.0, 4.0, 12.0, 18.0, t.accent)
+            starmap_navigator.sky.block(mut out, x - 1.0, 6.0, 2.0, 14.0, t.on_accent)
+        }
+        _ => {
+            for i in 0..=((w - 2.0) / 8.0).to_u64() { starmap_navigator.sky.block(mut out, i.to_f32() * 8.0, 9.0, 2.0, 5.0, t.outline) }
+            starmap_navigator.sky.block(mut out, 0.0, 15.0, w, 2.0, starmap_navigator.theme_dark.BRASS)
+            if limit is .Some(at) { starmap_navigator.sky.block(mut out, at - 1.0, 3.0, 2.0, 20.0, t.route) }
+            starmap_navigator.sky.spot(mut out, x, 13.0, 10.0, starmap_navigator.theme_dark.BRASS, 1.0, 1.0, 28)
+            starmap_navigator.sky.spot(mut out, x, 13.0, 6.0, starmap_navigator.theme_dark.RED, 1.0, 1.0, 20)
+        }
+    }
+    out
+}
+
+/// The keys of a slider, for the control before this.
+pub fn keys(mut v: ui.View<starmap_navigator.Msg>, value: f32, k: Track, send: |f32| -> starmap_navigator.Msg) {
+    let less = std.f32.max(k.min, value - k.step)
+    let more = std.f32.min(k.max, value + k.step)
+    v.on_key(.Left, ui.Mods {}, send(less))
+    v.on_key(.Down, ui.Mods {}, send(less))
+    v.on_key(.Right, ui.Mods {}, send(more))
+    v.on_key(.Up, ui.Mods {}, send(more))
+    v.on_key(.PageDown, ui.Mods {}, send(std.f32.max(k.min, value - k.big)))
+    v.on_key(.PageUp, ui.Mods {}, send(std.f32.min(k.max, value + k.big)))
+    v.on_key(.Home, ui.Mods {}, send(k.min))
+    v.on_key(.End, ui.Mods {}, send(k.max))
+}
+
+/// What the slider and the ring of the radius go through. The mark is where the data ends.
+pub fn radius_track(s: starmap_navigator.App, ink: ui.Color) -> Track {
+    let whole = starmap_navigator.complete_radius(s)
+    Track { min: starmap_navigator.LEAST_RADIUS, max: starmap_navigator.MOST_RADIUS, limit: if whole < 99.5 { .Some(whole) } else { .None }, ink }
+}
+
+/// The radius as a number. A click into it, and one can type another.
+pub fn radius_number(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, key: str, tall: f32, size: f32, face: u8, mut v: ui.View<starmap_navigator.Msg>) {
+    let now = std.text.fmt_f32_fixed(s.radius, 0)
+    let font = sized(size, face)
+    let letters = if face == t.face.title { s.widths.title } else { s.widths.strong }
+    let w = starmap_navigator.labels.width(letters, if s.radius_typed.is_empty() { now } else { s.radius_typed }, size) + 3.0
+    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(t.text.with_alpha(0.08)), radius: t.corner(12.0), pad: ui.Insets.zero(), font, color: .Some(if t.look == .Brass { t.title_ink } else { t.text }), caret_ink: .Some(t.accent) })
+    v.field(key, now, s.radius_typed, ui.FieldSpec { w: .Fixed { pt: w }, h: .Fixed { pt: tall }, font: .Some(font), style: st }) { move text => .TypeRadius { text } }
+    v.describe_label("Radius in light years, from 5 to 100")
+    v.on_key(.Enter, ui.Mods {}, .RadiusTyped)
+    v.on_key(.Escape, ui.Mods {}, .RadiusTyped)
+    v.on_key(.Up, ui.Mods {}, .Radius { ly: s.radius + 1.0 })
+    v.on_key(.Down, ui.Mods {}, .Radius { ly: s.radius - 1.0 })
+}
+
+/// Where the data ends, once the radius goes beyond it.
+pub fn radius_warning(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, size: f32, mut v: ui.View<starmap_navigator.Msg>) {
+    if s.radius > starmap_navigator.complete_radius(s) + 0.05 { words(mut v, "end", low(t, "Data ends here: stars more than 100 ly from the Sun are missing."), size, t.face.plain, t.route) }
+}
+
+/// "190 of 190 objects".
+pub fn shown_of(s: starmap_navigator.App) -> str { "${starmap_navigator.facts.grouped(s.shown)} of ${starmap_navigator.facts.grouped(s.inside)} objects" }
+
+/// The radius: number, slider, how many objects there are, and where the data ends.
+pub fn radius(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, w: f32, mut v: ui.View<starmap_navigator.Msg>) {
+    v.col("radius", ui.Box { gap: 8.0 }) { mut v =>
+        words(mut v, "what", low(t, "Radius"), 14.0, t.face.plain, t.quiet)
+        v.row("number", ui.Box { gap: 5.0, align: .Baseline }) { mut v =>
+            radius_number(s, t, "n", 58.0, 52.0, t.face.medium, mut v)
+            words(mut v, "unit", "light years", 14.0, t.face.plain, t.quiet)
+        }
+        slider(mut v, t, "slider", "Radius in light years", s.radius, radius_track(s, t.accent), w) { ly => .Radius { ly } }
+        words(mut v, "shown", "${shown_of(s)} shown", 14.0, t.face.plain, t.quiet)
+        radius_warning(s, t, 14.0, mut v)
+    }
+}
+
+/// Words that work like a button.
+pub fn link(mut v: ui.View<starmap_navigator.Msg>, t: starmap_navigator.theme.Theme, key: str, label: str, move msg: starmap_navigator.Msg) {
+    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(t.accent.with_alpha(0.12)), pressed_bg: .Some(t.accent.with_alpha(0.22)), color: .Some(t.accent), font: sized(14.0, t.face.plain), pad: ui.Insets.xy(4.0, if t.look == .Plain { 3.0 } else { 0.0 }), radius: t.corner(24.0) })
+    v.button_box(key, caps(t, label), .Hug, .Hug, st, move msg)
+    if is_other(t) { v.describe_label(label) }
+}
+
+/// A line with a switch at its end.
+pub fn switch(mut v: ui.View<starmap_navigator.Msg>, t: starmap_navigator.theme.Theme, key: str, label: str, on: bool, move msg: starmap_navigator.Msg) {
+    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(t.text.with_alpha(0.06)), pressed_bg: .Some(t.text.with_alpha(0.12)) })
+    v.row(key, ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, gap: 10.0, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe_label(label)
+        v.describe_switch(on)
+        v.row("label", ui.Box { w: .Fill }) { mut v => words(mut v, "text", caps(t, label), 14.0, t.face.plain, t.text) }
+        v.stack("pill", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 18.0 } }) { mut v =>
+            if t.look == .Plain {
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 32.0, 18.0), fill: if on { t.accent } else { t.base }, radius: 9.0, border_w: 1.0, border_color: if on { t.accent } else { t.quiet } })
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(if on { 17.0 } else { 3.0 }, 3.0, 12.0, 12.0), fill: if on { t.on_accent } else { t.quiet }, radius: 6.0 })
+            } else {
+                // A box on the screen, or a round eye. Something in it means on.
+                let square = t.look == .Tube || t.look == .Stamp
+                let round: f32 = if square { 0.0 } else { 9.0 }
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(14.0, 0.0, 18.0, 18.0), fill: ui.Color.clear(), radius: round, border_w: 2.0, border_color: if square { t.quiet } else { t.outline } })
+                if on { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(18.5, 4.5, 9.0, 9.0), fill: t.accent, radius: if square { 0.0 } else { 4.5 } }) }
+            }
+        }
+    }
+}
+
+/// The same mark as on the map.
+pub fn mark(mut v: ui.View<starmap_navigator.Msg>, s: starmap_navigator.App, t: starmap_navigator.theme.Theme, group: u64, ink: ui.Color, alpha: f32) {
+    if t.look == .Brass || t.look == .Paper {
+        // Behind glass in a brass ring.
+        v.stack("mark", ui.Box { w: .Fixed { pt: 26.0 }, h: .Fixed { pt: 26.0 } }) { mut v =>
+            v.decorative()
+            let out: Vec<ui.engine.TriInst> = []
+            starmap_navigator.sky.spot(mut out, 13.0, 13.0, 12.5, starmap_navigator.theme_dark.EDGE, 1.0, 1.0, 30)
+            starmap_navigator.sky.spot(mut out, 13.0, 13.0, 10.5, starmap_navigator.theme_dark.FIELD, 1.0, 1.0, 28)
+            starmap_navigator.sky.shape(mut out, if s.shapes { group } else { 0 }, 13.0, 13.0, 5.4, ink, alpha)
+            v.tris(out.view_of())
+        }
+        return
+    }
+    v.stack("mark", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 } }) { mut v =>
+        v.decorative()
+        let out: Vec<ui.engine.TriInst> = []
+        starmap_navigator.sky.shape(mut out, if s.shapes { group } else { 0 }, 8.0, 8.0, if s.shapes { 5.0 } else { t.dot }, ink, alpha)
+        v.tris(out.view_of())
+    }
+}
+
+/// How high one line of the legend is.
+const LINE: f32 = 34.0
+
+/// What the colours on the map mean: the types, or the hops from the selected star.
+pub fn colours(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, w: f32, mut v: ui.View<starmap_navigator.Msg>) {
+    let hops = s.travel.reach.is_some()
+    v.col("colours", ui.Box { gap: 0.0 }) { mut v =>
+        v.row("tabs", ui.Box { h: .Fixed { pt: 31.0 } }) { mut v =>
+            // As much lower as the padding of the link, so all three words stand on one line.
+            v.row("both", ui.Box { w: .Hug, gap: 20.0, pad: ui.Insets { left: 0.0, top: if t.look == .Stamp { 0.0 } else { 3.0 }, right: 0.0, bottom: 0.0 } }) { mut v =>
+                tab(mut v, t, "types", "Types", !hops, .Reach { on: false })
+                tab(mut v, t, "reach", "Reach", hops, .Reach { on: true })
+            }
+            v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
+            show_all(s, t, mut v)
+        }
+        meaning(s, t, w, mut v)
+    }
+}
+
+/// One line of the legend: the mark, what it stands for, how many there are, and in Bridge a bar that shows it.
+/// `bar` has the colours of the bar from left to right, or none for no bar. Its length is `part` of the line.
+priv fn legend(mut v: ui.View<starmap_navigator.Msg>, s: starmap_navigator.App, t: starmap_navigator.theme.Theme, group: u64, name: str, count: str, ink: ui.Color, bar: [ui.Color], part: f32, w: f32, on: bool) {
+    let small: f32 = if t.rows == .Pairs { 13.0 } else { 14.0 }
+    v.row("line", ui.Box { align: .Center, gap: if t.rows == .Beside || t.rows == .Lenses { 12.0 } else { 8.0 } }) { mut v =>
+        mark(mut v, s, t, group, ink, if on { 1.0 } else { 0.30 })
+        v.row("name", ui.Box { w: if t.rows == .Beside { .Hug } else { .Fill } }) { mut v => words(mut v, "text", low(t, name), small, t.face.plain, if on { t.text } else { t.quiet }) }
+        v.row("count", ui.Box { w: .Hug }) { mut v => words(mut v, "n", count, 13.0, if t.rows == .Lenses { t.face.mono_strong } else { t.face.mono }, if on && t.rows != .Beside { t.text } else { t.quiet }) }
+    }
+    if bar.is_empty() || t.rows != .Bars { return }
+    if t.look == .Stamp {
+        v.stack("bar", ui.Box { w: .Fill, h: .Fixed { pt: 6.0 } }) { mut v =>
+            v.decorative()
+            let out: Vec<ui.engine.TriInst> = []
+            let full = if on { (w - 24.0) * part } else { 0.0 }
+            // The mark has the colour of the type. The bar only says how many there are.
+            if group < 7 && s.travel.reach.is_none() { starmap_navigator.theme_blood.halftone(mut out, 24.0, 0.0, full, 6.0, [t.lit]) } else { starmap_navigator.theme_blood.halftone(mut out, 24.0, 0.0, full, 6.0, bar) }
+            starmap_navigator.theme_blood.hatch(mut out, 24.0 + full, 0.0, w - 24.0 - full, 6.0)
+            v.tris(out.view_of())
+        }
+        return
+    }
+    v.stack("bar", ui.Box { w: .Fill, h: .Fixed { pt: 2.0 } }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(24.0, 0.0, w - 24.0, 2.0), fill: t.faint_line })
+        let piece = (w - 24.0) * part / bar.len().to_f32()
+        if on { for i in 0..bar.len() { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(24.0 + piece * i.to_f32(), 0.0, piece, 2.0), fill: bar[i] }) } }
+    }
+}
+
+/// How high one line of the legend is.
+priv fn line_tall(t: starmap_navigator.theme.Theme) -> f32 { if t.rows == .Pairs || t.rows == .Lenses { 30.0 } else { LINE } }
+
+/// Under a line of the legend, for themes that have one there.
+priv fn under(mut v: ui.View<starmap_navigator.Msg>, t: starmap_navigator.theme.Theme, i: u64) { if t.rows == .Lenses { rule(mut v, "under-$i", t.faint_line, true) } }
+
+/// Between the two columns.
+const BETWEEN: f32 = 16.0
+
+/// A link that takes back what hides stars here. Nothing when nothing is hidden.
+pub fn show_all(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, mut v: ui.View<starmap_navigator.Msg>) {
+    if s.travel.reach.is_some() { if s.travel.up_to.is_some() { link(mut v, t, "all", "Show all", .UpTo { hops: 1000000.0 }) } }
+    else if s.filter.off != 0u32 { link(mut v, t, "all", "Show all", .AllTypes) }
+}
+
+/// What the colours on the map mean, for themes that have the switch for the reach somewhere else.
+pub fn meaning(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, w: f32, mut v: ui.View<starmap_navigator.Msg>) {
+    if s.travel.reach is .Some(r) { reach(s, t, r, w, mut v) } else { types(s, t, w, mut v) }
+}
+
+/// The square root, so that small groups still have a bar.
+priv fn part_of(count: u64, top: u64) -> f32 { std.f32.sqrt(count.to_f32() / std.num.max(top, 1).to_f32()) }
+
+/// The types with their marks and counts. A click switches one, and with Option it leaves only that one.
+priv fn types(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, w: f32, mut v: ui.View<starmap_navigator.Msg>) {
+    let top: u64 = 1
+    for i in 0..s.in_group.len() { top = std.num.max(top, s.in_group[i]) }
+    v.col("types", ui.Box { gap: 0.0, pad: ui.Insets { left: 0.0, top: if t.rows == .Bars { 4.0 } else if t.rows == .Lenses { 6.0 } else { 0.0 }, right: 0.0, bottom: 0.0 } }) { mut v =>
+        if t.rows == .Pairs {
+            for r in 0..(starmap_navigator.filter.GROUPS + 1) / 2 {
+                v.row("pair-$r", ui.Box { gap: BETWEEN }) { mut v =>
+                    one_type(mut v, s, t, r * 2, top, w)
+                    if r * 2 + 1 < starmap_navigator.filter.GROUPS { one_type(mut v, s, t, r * 2 + 1, top, w) } else { v.rect("none", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } }) }
+                }
+            }
+        } else { for g in 0..starmap_navigator.filter.GROUPS { one_type(mut v, s, t, g, top, w); under(mut v, t, g) } }
+        if t.look == .Brass || t.look == .Stamp {
+            v.rect("air", ui.Box { h: .Fixed { pt: 12.0 } })
+            button(mut v, t, "shapes", "Each type has its own shape", .Fill, s.shapes, .Shapes, w)
+            v.describe_switch(s.shapes)
+            return
+        }
+        v.rect("air", ui.Box { h: .Fixed { pt: 6.0 } })
+        // Where texts float over the map, the switch stays close to its words.
+        v.row("own", ui.Box { w: .Fixed { pt: if t.rows == .Beside { std.f32.min(w, 244.0) } else { w } } }) { mut v => switch(mut v, t, "shapes", "Each type has its own shape", s.shapes, .Shapes) }
+    }
+}
+
+priv fn one_type(mut v: ui.View<starmap_navigator.Msg>, s: starmap_navigator.App, t: starmap_navigator.theme.Theme, g: u64, top: u64, w: f32) {
+    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(t.text.with_alpha(0.06)), pressed_bg: .Some(t.text.with_alpha(0.12)), radius: t.corner(16.0) })
+    let on = s.filter.is_on(g)
+    let name = starmap_navigator.filter.group_name(g)
+    let count = starmap_navigator.facts.grouped(s.in_group[g])
+    v.col_ix(g, ui.Box { h: .Fixed { pt: line_tall(t) }, justify: .Center, gap: 4.0, style: st }) { mut v =>
+        v.on_click(.Flip { group: g })
+        v.describe_label("$name, $count")
+        v.describe_switch(on)
+        // While the map shows bases, its colours are years.
+        let ink = if starmap_navigator.planner.is_on(s) { t.quiet } else { t.tones[g] }
+        legend(mut v, s, t, g, name, count, ink, [ink], part_of(s.in_group[g], top), w, on)
+    }
+    only(mut v, g)
+}
+
+/// With Option, the row or the key before this leaves only its own type.
+pub fn only(mut v: ui.View<starmap_navigator.Msg>, g: u64) {
+    v.on_key(.Enter, ui.Mods { opt: true }, .Only { group: g })
+    v.on_key(.Space, ui.Mods { opt: true }, .Only { group: g })
+    v.on_input_masked(ui.InputMask.pointer()) { move e =>
+        match e.kind {
+            .Down { button, .. } => if button == .Left && e.mods.opt { .Send(.Only { group: g }) } else { .Pass }
+            _ => .Pass
+        }
+    }
+}
+
+/// The same colour as on the map.
+pub fn hop_colour(t: starmap_navigator.theme.Theme, hops: f32, most: u64) -> ui.Color { starmap_navigator.sky.blend(t.reach, if most > 1 { (hops - 1.0) / (most - 1).to_f32() } else { 0.0 }) }
+
+/// As many bands of hops as the legend shows.
+pub const BANDS: u64 = 5
+
+/// "189 of 190 objects can be reached, in at most 6 hops."
+pub fn how_many(s: starmap_navigator.App, r: starmap_navigator.reach.Reach) -> str {
+    let most = r.fresh.len()
+    let what = if s.travel.kinds & 1u32 != 0u32 { "objects" } else { "allowed stops" }
+    let of = "${starmap_navigator.facts.grouped(r.reached)} of ${starmap_navigator.facts.grouped(r.allowed)} $what can be reached"
+    if most == 0 { "$of." } else if most == 1 { "$of, in 1 hop." } else { "$of, in at most $most hops." }
+}
+
+/// How many stars the hops lead to, a slider that hides the farther ones, and the colours of the hops.
+priv fn reach(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, r: starmap_navigator.reach.Reach, w: f32, mut v: ui.View<starmap_navigator.Msg>) {
+    let most = r.fresh.len()
+    let upto = s.travel.up_to ?? most
+    v.col("reach", ui.Box { gap: 0.0, pad: ui.Insets { left: 0.0, top: if t.rows == .Bars || t.rows == .Lenses { 10.0 } else { 0.0 }, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.col("about", ui.Box { gap: 2.0 }) { mut v =>
+            words(mut v, "from", low(t, "From ${called(s, s.selected)}"), 14.0, t.face.strong, t.text)
+            words(mut v, "count", how_many(s, r), 13.0, t.face.plain, t.quiet)
+        }
+        let far = if s.travel.up_to.is_none() { "all" } else if upto == 1 { "1 hop" } else { "up to $upto hops" }
+        let track = Track { min: 1.0, max: most.to_f32(), big: 5.0, ink: t.accent }
+        if most > 1 && t.rows == .Pairs {
+            v.row("limit", ui.Box { gap: 12.0, align: .Center, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 2.0 } }) { mut v =>
+                words(mut v, "what", low(t, "Show"), 13.0, t.face.plain, t.quiet)
+                slider(mut v, t, "slider", "Show stars up to $upto hops away", upto.to_f32(), track, w - 140.0) { hops => .UpTo { hops } }
+                words(mut v, "far", far, 13.0, t.face.plain, t.text)
+            }
+        } else if most > 1 {
+            v.col("limit", ui.Box { gap: 0.0, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 2.0 } }) { mut v =>
+                two_ends(mut v, t, "line", low(t, "Show"), far, false)
+                slider(mut v, t, "slider", "Show stars up to $upto hops away", upto.to_f32(), track, w) { hops => .UpTo { hops } }
+            }
+        }
+        let all = starmap_navigator.reach.bands(r.fresh, BANDS)
+        let rest = s.marks.len() - 1 - r.reached
+        // Without a bar: next to the thousands that are no allowed stops, all others would be too short to see.
+        let lines = all.len() + (if rest > 0 { 1 } else { 0 })
+        if t.rows == .Pairs {
+            for k in 0..(lines + 1) / 2 {
+                v.row("pair-$k", ui.Box { gap: BETWEEN }) { mut v =>
+                    for i in k * 2..k * 2 + 2 { if i < all.len() { band(mut v, s, t, all, i, upto, most, w) } else if i < lines { not_reached(mut v, s, t, rest, w) } else { v.rect("none", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } }) } }
+                }
+            }
+        } else { for i in 0..lines { if i < all.len() { band(mut v, s, t, all, i, upto, most, w) } else { not_reached(mut v, s, t, rest, w) }; under(mut v, t, i) } }
+        if s.filter.off != 0u32 { words(mut v, "types", low(t, "Some types are hidden, too."), 13.0, t.face.plain, t.quiet) }
+    }
+}
+
+priv fn band(mut v: ui.View<starmap_navigator.Msg>, s: starmap_navigator.App, t: starmap_navigator.theme.Theme, all: [starmap_navigator.reach.Band], i: u64, upto: u64, most: u64, w: f32) {
+    let top: u64 = 1
+    for k in 0..all.len() { top = std.num.max(top, all[k].stars) }
+    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(t.text.with_alpha(0.06)), pressed_bg: .Some(t.text.with_alpha(0.12)), radius: t.corner(16.0) })
+    let b = all[i]
+    let on = b.first <= upto
+    let name = band_name(b)
+    let count = starmap_navigator.facts.grouped(b.stars)
+    let (from, to) = (b.first.to_f32(), b.last.to_f32())
+    let bar: Vec<ui.Color> = []
+    for k in 0..12u64 { bar.push(hop_colour(t, from + (to - from) * k.to_f32() / 11.0, most)) }
+    v.col_ix(i, ui.Box { h: .Fixed { pt: line_tall(t) }, justify: .Center, gap: 4.0, style: st }) { mut v =>
+        // Everything up to this line stays.
+        v.on_click(.UpTo { hops: to })
+        v.describe_label("$name, $count. Show only up to here")
+        legend(mut v, s, t, 0, name, count, hop_colour(t, (from + to) * 0.5, most), bar, part_of(b.stars, top), w, on)
+    }
+}
+
+pub fn band_name(b: starmap_navigator.reach.Band) -> str { if b.first < b.last { "${b.first} to ${b.last} hops" } else if b.first == 1 { "1 hop" } else { "${b.first} hops" } }
+
+priv fn not_reached(mut v: ui.View<starmap_navigator.Msg>, s: starmap_navigator.App, t: starmap_navigator.theme.Theme, rest: u64, w: f32) {
+    v.col("rest", ui.Box { h: .Fixed { pt: line_tall(t) }, justify: .Center, gap: 4.0 }) { mut v => legend(mut v, s, t, 0, "Not reached", starmap_navigator.facts.grouped(rest), t.lost, [], 0.0, w, s.travel.up_to.is_none()) }
+}
+
+/// A button that stays pressed, as wide as its words.
+pub fn toggle(mut v: ui.View<starmap_navigator.Msg>, t: starmap_navigator.theme.Theme, key: str, label: str, on: bool, move msg: starmap_navigator.Msg) {
+    let base = if on { t.accent } else { t.base }
+    let st = v.style(ui.Style {
+        bg: .Some(base), hover_bg: .Some(ui.Color.over_srgb(base, t.text, 0.10)), pressed_bg: .Some(ui.Color.over_srgb(base, t.text, 0.20))
+        border_w: 1.0, border: .Some(if on { t.accent } else { t.outline }), radius: t.corner(36.0), color: .Some(if on { t.on_accent } else { t.text })
+        font: sized(14.0, t.face.plain), pad: ui.Insets.xy(if t.round { 16.0 } else { 12.0 }, 9.0), text_align: .Some(.Center)
+    })
+    v.button_box(key, label, .Hug, .Fixed { pt: 36.0 }, st, move msg)
+    v.describe_switch(on)
+}
+
+/// The planet switches with short names.
+pub fn planet_toggles(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, mut v: ui.View<starmap_navigator.Msg>) {
+    toggle(mut v, t, "known", "Known planets", s.filter.planets, .WithPlanets)
+    toggle(mut v, t, "mild", "Small, mild planets", s.filter.mild, .WithMildPlanets)
+}
+
+pub fn planet_filters(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, mut v: ui.View<starmap_navigator.Msg>, wide: f32 = 0.0) {
+    v.col("planet-filters", ui.Box { gap: 8.0 }) { mut v =>
+        button(mut v, t, "known", "Only with known planets", .Fill, s.filter.planets, .WithPlanets, wide)
+        v.describe_switch(s.filter.planets)
+        button(mut v, t, "mild", "Only with small, mild planets", .Fill, s.filter.mild, .WithMildPlanets, wide)
+        v.describe_switch(s.filter.mild)
+    }
+}
+
+pub fn search(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, key: str, hint: str, w: f32, tall: f32, mut v: ui.View<starmap_navigator.Msg>) {
+    let size: f32 = if t.look == .Tube { 17.0 } else { 14.0 }
+    let font = sized(size, t.face.plain)
+    let st = v.style(ui.Style {
+        bg: .Some(match t.look { .Brass => starmap_navigator.theme_dark.FIELD, .Tube => ui.Color.clear(), _ => t.panel })
+        // On the screen of Green, one types into the line itself.
+        border_w: if t.look == .Brass { 2.0 } else if t.look == .Tube { 0.0 } else { 1.0 }
+        border: .Some(if s.searching { t.accent } else if t.look == .Stamp { t.panel } else { t.outline }), radius: t.corner(tall), pad: ui.Insets.xy(if t.round { 20.0 } else if t.look == .Tube { 6.0 } else { 12.0 }, over(tall, size, t.face.plain, (tall - 22.0) * 0.5)), font
+        // An empty field shows its hint in the same colour.
+        color: .Some(if s.query.is_empty() { t.quiet } else { t.text }), caret_ink: .Some(t.accent)
+    })
+    v.field(key, hint, s.query, ui.FieldSpec { w: .Fixed { pt: w }, h: .Fixed { pt: tall }, font: .Some(font), style: st }) { move text => .Search { text } }
+    v.describe_label("Search stars by any name")
+    v.on_key(.Down, ui.Mods {}, .NextResult)
+    v.on_key(.Up, ui.Mods {}, .LastResult)
+    v.on_key(.Enter, ui.Mods {}, .Take { row: s.row })
+    v.on_key(.Escape, ui.Mods {}, .CloseSearch)
+}
+
+/// Says where the distances in a list are measured from.
+priv fn origin(s: starmap_navigator.App) -> str { if s.centre == s.sun { "from the Sun" } else { "from the centre" } }
+
+/// The hits of the search. Lies on the map, in its upper left corner.
+pub fn results(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, w: f32, mut v: ui.View<starmap_navigator.Msg>) {
+    let found = s.answer.found.len()
+    v.col("results-place", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        let list = v.style(ui.Style { bg: .Some(t.panel), border_w: t.edge, border: .Some(t.outline), radius: t.radius, pad: ui.Insets.all(if t.round { 6.0 } else { t.edge }) })
+        v.col("results", ui.Box { w: .Fixed { pt: w }, style: list }) { mut v =>
+            if found == 0 {
+                let air = v.style(ui.Style { pad: ui.Insets.xy(12.0, 12.0) })
+                v.row("none", ui.Box { style: air }) { mut v => words(mut v, "text", low(t, "No star has this name. Try a catalogue number."), 14.0, t.face.plain, t.quiet) }
+                return
+            }
+            for i in 0..found {
+                let base = if i == s.row { ui.Color.over_srgb(t.panel, t.accent, 0.16) } else { t.panel }
+                let row = v.style(ui.Style { bg: .Some(base), hover_bg: .Some(ui.Color.over_srgb(base, t.text, 0.08)), pad: ui.Insets.xy(12.0, 7.0), radius: if t.round { 10.0 } else { 0.0 } })
+                v.col_ix(i, ui.Box { gap: 2.0, style: row }) { mut v =>
+                    match s.answer.found[i].hit {
+                        .Star { star } => {
+                            v.on_click(.Take { row: i })
+                            let by = s.answer.found[i].by
+                            two_ends(mut v, t, "first", s.catalog.stars[star].name, if star == s.centre { "0 ly" } else { starmap_navigator.facts.ly(starmap_navigator.distance(s, s.centre, star)) }, true, starmap_navigator.notes.has(s, star))
+                            two_ends(mut v, t, "second", low(t, if s.answer.found[i].noted { "In your note" } else if by.is_empty() { starmap_navigator.catalog.kind_name(s.catalog.stars[star].kind) } else { "${starmap_navigator.catalog.kind_name(s.catalog.stars[star].kind)}, also $by" }), origin(s), false)
+                        }
+                        .Pad => {
+                            v.on_click(.Take { row: i })
+                            two_ends(mut v, t, "first", "Scratchpad", "", true, true)
+                            two_ends(mut v, t, "second", low(t, "In your notes"), "", false)
+                        }
+                        .LonePlanet { planet } => {
+                            let p = s.catalog.planets[planet]
+                            two_ends(mut v, t, "first", p.name, starmap_navigator.facts.with_unit(p.distance_ly, "ly"), true)
+                            two_ends(mut v, t, "second", "A planet. Its star is missing from our data", "from the Sun", false)
+                        }
+                    }
+                }
+                if !t.round { rule(mut v, "under-$i", t.faint_line, true) }
+            }
+            if s.answer.total > found {
+                let air = v.style(ui.Style { pad: ui.Insets.xy(12.0, 8.0) })
+                v.row("more", ui.Box { style: air }) { mut v => words(mut v, "text", "${starmap_navigator.facts.grouped(s.answer.total - found)} more. Type more to narrow it down.", 13.0, t.face.plain, t.quiet) }
+            }
+        }
+        solid(mut v)
+    }
+}
+
+/// Makes the box before it a wall: what happens on it doesn't reach the map below.
+pub fn solid(mut v: ui.View<starmap_navigator.Msg>) { v.on_input_masked(ui.InputMask.pointer().with(.Wheel)) { move _e => .Take } }
+
+/// Text at both ends of a line. The main one is stronger.
+priv fn two_ends(mut v: ui.View<starmap_navigator.Msg>, t: starmap_navigator.theme.Theme, key: str, left: str, right: str, main: bool, noted: bool = false) {
+    v.row(key, ui.Box { gap: 12.0, align: .Baseline, justify: .SpaceBetween }) { mut v =>
+        let st = v.style(ui.Style { font: sized(if main { 14.0 } else { 13.0 }, if main { t.face.strong } else { t.face.plain }), color: .Some(if main { t.text } else { t.quiet }) })
+        v.text_box("left", left, .Fill, .Hug, st)
+        if noted { sheet_of_paper(mut v, t, true) }
+        v.row("right", ui.Box { w: .Hug }) { mut v => words(mut v, "text", right, 13.0, if main { t.face.mono } else { t.face.plain }, if main { t.text } else { t.quiet }) }
+    }
+}
+
+/// Below this height, the selected star's other names make room for its note.
+pub const NOTE_TALL: f32 = 620.0
+
+/// Who the selected star is, and what to do with it. `side` is the air at the left and the right. In a `brief` one, the other names are left out.
+pub fn head(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, room: f32, side: f32, mut v: ui.View<starmap_navigator.Msg>, brief: bool = false) {
+    let star = s.selected
+    let o = s.catalog.stars[star]
+    let kind = starmap_navigator.catalog.kind_name(o.kind)
+    v.col("head", ui.Box { gap: 12.0, pad: ui.Insets { left: side, top: 18.0, right: side, bottom: 14.0 } }) { mut v =>
+        v.col("who", ui.Box { gap: if t.round { 6.0 } else { 4.0 } }) { mut v =>
+            if t.look == .Tube {
+                // Dark letters on light, the only place in Green that has them this large.
+                let light = v.style(ui.Style { bg: .Some(t.accent), pad: ui.Insets.xy(10.0, 2.0) })
+                v.row("plate", ui.Box { style: light }) { mut v => words(mut v, "name", o.name, starmap_navigator.labels.fitting(s.widths.title, o.name, room - 22.0, t.name_most, t.name_least), t.face.title, t.on_accent); v.describe_heading() }
+            } else {
+                words(mut v, "name", o.name, starmap_navigator.labels.fitting(s.widths.title, o.name, room, t.name_most, t.name_least), t.face.title, if t.look == .Paper { t.accent } else { t.text })
+                v.describe_heading()
+            }
+            if t.look == .Stamp { starmap_navigator.theme_blood.kind(s, t, kind, room, mut v) } else { v.row("kind", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                if !t.round || s.shapes { mark(mut v, s, t, s.marks[star].group, t.ink(s.marks[star]), 1.0) }
+                words(mut v, "type", if t.round && star != s.sun { "$kind, ${starmap_navigator.facts.with_unit(o.distance_ly, "ly")} from the Sun" } else { caps(t, kind) }, 14.0, if t.look == .Paper { t.face.medium } else { t.face.plain }, t.label)
+            } }
+        }
+        if !o.other_names.is_empty() && !brief {
+            let (names, hidden) = starmap_navigator.labels.folded(s.widths.plain, o.other_names, 13.0, room, if s.all_names { 99 } else { 2 })
+            v.col("other", ui.Box { gap: 2.0 }) { mut v =>
+                words(mut v, "names", names, 13.0, t.face.plain, t.quiet)
+                if hidden > 0 { link(mut v, t, "more", if hidden == 1 { "1 more name" } else { "$hidden more names" }, .AllNames) }
+                else if s.all_names { link(mut v, t, "more", "Fewer names", .AllNames) }
+            }
+        }
+        v.row("go", ui.Box { gap: 8.0 }) { mut v =>
+            let third = (room - 16.0) / 3.0
+            // While the planner is open, this is about its start.
+            let growing = starmap_navigator.planner.is_on(s)
+            let begins = if growing { s.planner.start ?? s.travel.from } else { s.travel.from }
+            act(mut v, t, "centre-here", if star == s.centre { "Centred" } else { "Centre here" }, t.accent, t.on_accent, star != s.centre, .Centre { star }, third)
+            act(mut v, t, "start-here", if star == begins { "Start" } else { "Start here" }, t.route, t.on_route, star == begins && (growing || s.travel.to.is_some()), .StartHere { star }, third)
+            act(mut v, t, "route-here", if s.travel.to == .Some(star) { "Goal" } else { "Route here" }, t.route, t.on_route, s.travel.to == .Some(star), .RouteHere { star }, third)
+        }
+    }
+}
+
+/// The selected star: its names, then everything about it, or its neighbours.
+/// In a `low` place, the names scroll with the rest. Otherwise there would be room for one or two facts only. `tall` is the height of the place.
+pub fn selected(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, w: f32, mut v: ui.View<starmap_navigator.Msg>, low: bool = false, tall: f32 = 1000.0) {
+    let room = w - 40.0
+    let narrow = v.width() < starmap_navigator.theme.NARROW
+    v.col("selected", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if low { v.rect("over-tabs", ui.Box { h: .Fixed { pt: 10.0 } }) } else { head(s, t, room, 20.0, mut v, s.tab == .Notes && tall < NOTE_TALL) }
+        v.row("tabs", ui.Box { pad: ui.Insets.xy(20.0, 0.0), gap: 20.0 }) { mut v =>
+            // As much lower as the padding of the link beside them.
+            v.row("both", ui.Box { w: .Hug, gap: if t.look == .Tube { 6.0 } else { 16.0 }, pad: ui.Insets { left: 0.0, top: if narrow && t.look != .Stamp { 3.0 } else { 0.0 }, right: 0.0, bottom: 0.0 } }) { mut v =>
+                tab(mut v, t, "facts", "Facts", s.tab == .Facts, .Show { tab: .Facts })
+                tab(mut v, t, "neighbours", "Neighbours", s.tab == .Neighbours, .Show { tab: .Neighbours })
+                tab(mut v, t, "notes", "Notes", s.tab == .Notes, .Show { tab: .Notes })
+            }
+            if narrow {
+                v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
+                link(mut v, t, "fold", "Hide", .Fold)
+            }
+        }
+        if t.look == .Tube || t.look == .Stamp { v.rect("air", ui.Box { h: .Fixed { pt: 6.0 } }) } else { rule(mut v, "under-tabs", t.line, true) }
+        match s.tab {
+            .Facts => facts(s, t, room, 20.0, mut v, low)
+            .Neighbours => neighbours(s, t, 20.0, mut v, if low { room } else { 0.0 })
+            .Notes => notes(s, t, room, 20.0, mut v, low)
+        }
+    }
+}
+
+/// Brings the side with the selected star back. For the upper right corner of the map.
+pub fn unfold(t: starmap_navigator.theme.Theme, mut v: ui.View<starmap_navigator.Msg>) {
+    v.col("unfold", ui.Box { w: .Fill, h: .Hug, align: .End, pad: ui.Insets.all(12.0) }) { mut v => button(mut v, t, "facts", "Show facts", .Hug, false, .Fold) }
+}
+
+priv fn tab(mut v: ui.View<starmap_navigator.Msg>, t: starmap_navigator.theme.Theme, key: str, label: str, on: bool, move msg: starmap_navigator.Msg) {
+    if t.look == .Tube {
+        let st = v.style(ui.Style { bg: .Some(if on { t.accent } else { ui.Color.clear() }), hover_bg: .Some(if on { t.accent } else { t.accent.with_alpha(0.14) }), pad: ui.Insets.xy(8.0, 3.0) })
+        v.row(key, ui.Box { w: .Hug, style: st }) { mut v =>
+            v.on_click(move msg)
+            v.describe_label(label)
+            v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+            words(mut v, "text", caps(t, label), 14.0, t.face.plain, if on { t.on_accent } else { t.accent })
+        }
+        return
+    }
+    if t.look == .Stamp {
+        let size: f32 = 16.0
+        v.col(key, ui.Box { w: .Hug, gap: 3.0 }) { mut v =>
+            v.on_click(move msg)
+            v.describe_label(label)
+            v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+            words(mut v, "text", std.text.ascii_upper_str(label), size, t.face.mono_strong, if on { t.text } else { t.quiet })
+            starmap_navigator.theme_blood.stroke(mut v, t, label.len().to_f32() * starmap_navigator.theme_blood.NARROW_LETTER * size, on)
+        }
+        return
+    }
+    let brass = t.look == .Brass || t.look == .Paper
+    v.col(key, ui.Box { w: .Hug, gap: if brass { 2.0 } else { 6.0 } }) { mut v =>
+        v.on_click(move msg)
+        v.describe_label(label)
+        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        words(mut v, "text", label, 14.0, if brass { t.face.strong } else { t.face.medium }, if !on { t.quiet } else if t.look == .Paper { t.accent } else { t.text })
+        let line = v.style(ui.Style { bg: .Some(if on { t.accent } else { ui.Color.clear() }) })
+        v.rect("line", ui.Box { w: .Fill, h: .Fixed { pt: if brass { 3.0 } else { 1.0 } }, style: line })
+    }
+}
+
+pub fn facts(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, room: f32, side: f32, mut v: ui.View<starmap_navigator.Msg>, headed: bool = false) {
+    let all = starmap_navigator.facts.all(s, s.selected)
+    v.scroll("facts-${s.selected}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: side - 8.0, top: 4.0, right: side - 8.0, bottom: 16.0 } }) { mut v =>
+        if headed { head(s, t, room, 8.0, mut v) }
+        for i in 0..all.len() { fact(mut v, s, t, i, all[i], room) }
+    }
+    if !t.round { rule(mut v, "over-foot", t.line, true) }
+    v.row("foot", ui.Box { h: .Fixed { pt: 36.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(side, 0.0) }) { mut v =>
+        v.row("hint", ui.Box { w: .Fill }) { mut v => words(mut v, "text", low(t, if s.chosen.is_some() { "Command-C copies it" } else { "Click a value to mark it" }), 13.0, t.face.plain, t.quiet) }
+        link(mut v, t, "copy-all", "Copy all", .CopyAll)
+    }
+}
+
+/// One line of the facts. A click marks it.
+priv fn fact(mut v: ui.View<starmap_navigator.Msg>, s: starmap_navigator.App, t: starmap_navigator.theme.Theme, i: u64, f: starmap_navigator.facts.Fact, room: f32) {
+    if f.look is .Title {
+        v.col_ix(i, ui.Box { pad: ui.Insets { left: 8.0, top: 16.0, right: 8.0, bottom: 4.0 } }) { mut v =>
+            heading(mut v, t, upper(t, f.what), 14.0, t.accent)
+        }
+        return
+    }
+    if f.look is .Planet {
+        v.row_ix(i, ui.Box { gap: 8.0, align: .Baseline, pad: ui.Insets { left: 8.0, top: 12.0, right: 8.0, bottom: 2.0 } }) { mut v =>
+            v.row("name", ui.Box { w: .Hug }) { mut v => words(mut v, "text", f.what, 14.0, t.face.strong, t.text); v.describe_heading() }
+            if !f.value.is_empty() { words(mut v, "kind", low(t, f.value), 13.0, t.face.plain, t.accent) }
+        }
+        return
+    }
+    let base = if s.chosen == .Some(i) { ui.Color.over_srgb(t.base, t.accent, 0.20) } else { t.base }
+    // The parchment isn't the same everywhere, so it must shine through.
+    let clear = t.look == .Paper && s.chosen != .Some(i)
+    let st = v.style(ui.Style {
+        bg: .Some(if clear { ui.Color.clear() } else { base }), hover_bg: .Some(if clear { t.text.with_alpha(0.07) } else { ui.Color.over_srgb(base, t.text, 0.06) })
+        pressed_bg: .Some(if clear { t.text.with_alpha(0.14) } else { ui.Color.over_srgb(base, t.text, 0.12) }), pad: ui.Insets.xy(8.0, if t.look == .Tube { 3.0 } else if t.look == .Paper { 3.5 } else { 6.0 })
+    })
+    v.col_ix(i, ui.Box { gap: 1.0, style: st }) { mut v =>
+        if is_other(t) { v.describe_label(spoken(f)) }
+        if f.look is .Link { star } { v.on_click(.Pick { star }) } else { v.on_click(.Choose { fact: i }) }
+        let ink = if f.look is .Link { .. } { t.accent } else { t.quiet }
+        let left = v.style(ui.Style { font: font(14.0, t.face.plain), color: .Some(ink) })
+        let paper = t.look == .Paper
+        let strong = v.style(ui.Style { font: font(if paper { 13.0 } else { 14.0 }, if paper { t.face.mono_strong } else { t.face.medium }), color: .Some(t.text) })
+        let small = v.style(ui.Style { font: font(12.0, t.face.plain), color: .Some(t.quiet) })
+        if t.facts == .Stacked {
+            let above = v.style(ui.Style { font: sized(12.0, t.face.plain), color: .Some(ink) })
+            if !f.what.is_empty() { v.text("what", f.what, above) }
+            // The source follows the value when both fit on one line.
+            if !f.from.is_empty() && starmap_navigator.labels.width(s.widths.strong, f.value, 14.0) + starmap_navigator.labels.width(s.widths.plain, f.from, 12.0) + 10.0 < room {
+                v.row("line", ui.Box { gap: 8.0, align: .Baseline }) { mut v =>
+                    v.row("value", ui.Box { w: .Hug }) { mut v => v.text("text", f.value, strong) }
+                    v.text("from", f.from, small)
+                }
+            } else {
+                if !f.value.is_empty() { v.text("value", f.value, strong) }
+                if !f.from.is_empty() { v.text("from", f.from, small) }
+            }
+            return
+        }
+        if f.look is .Text {
+            if !f.what.is_empty() { v.text("what", caps(t, f.what), left) }
+            v.text("value", f.value, strong)
+        } else {
+            let value = if paper { starmap_navigator.labels.width(s.widths.mono, f.value, 13.0) } else { starmap_navigator.labels.width(s.widths.strong, f.value, 14.0) }
+            let fits = starmap_navigator.labels.width(s.widths.plain, f.what, 14.0) + value + 14.0 < room
+            if !fits { v.text("above", caps(t, f.what), left) }
+            v.row("line", ui.Box { gap: if t.facts == .Leaders { 6.0 } else { 12.0 }, align: .Baseline, justify: if fits { .SpaceBetween } else { .End } }) { mut v =>
+                if fits { v.row("what", ui.Box { w: .Hug }) { mut v => v.text("text", if f.look is .Link { .. } { f.what } else { caps(t, f.what) }, left) } }
+                if fits && t.facts == .Leaders { dots(mut v, "dots", t.outline, room - starmap_navigator.labels.width(s.widths.plain, f.what, 14.0) - value - 12.0, 0.0) }
+                v.row("value", ui.Box { w: .Hug }) { mut v => v.text("text", f.value, strong) }
+            }
+        }
+        if f.from.is_empty() { return }
+        // At the right edge under the value. What needs more than one line starts at the left.
+        if f.look is .Text || starmap_navigator.labels.width(s.widths.plain, f.from, 12.0) + 4.0 > room { v.text("from", f.from, small) }
+        else { v.row("from", ui.Box { justify: .End }) { mut v => v.row("end", ui.Box { w: .Hug }) { mut v => v.text("text", f.from, small) } } }
+    }
+    if t.facts == .Dotted { v.row("under-$i", ui.Box { pad: ui.Insets.xy(8.0, 0.0) }) { mut v => dots(mut v, "dots", t.line, room, 1.0) } }
+    if t.facts == .Ruled { v.row("under-$i", ui.Box { pad: ui.Insets.xy(8.0, 0.0) }) { mut v => rule(mut v, "line", t.faint_line, true) } }
+}
+
+/// The line of a fact as VoiceOver says it.
+priv fn spoken(f: starmap_navigator.facts.Fact) -> str { "${f.what}${if f.what.is_empty() { "" } else { " " }}${f.value}${if f.from.is_empty() { "" } else { " " }}${f.from}" }
+
+/// A dotted line, `y` points below the top of its box.
+priv fn dots(mut v: ui.View<starmap_navigator.Msg>, key: str, ink: ui.Color, w: f32, y: f32) {
+    if w < 8.0 { return }
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: y + 2.0 } }) { mut v =>
+        v.decorative()
+        let out: Vec<ui.engine.TriInst> = []
+        for i in 0..(w / 4.0).to_u64() { starmap_navigator.sky.block(mut out, i.to_f32() * 4.0, y, 1.5, 1.5, ink) }
+        v.tris(out.view_of())
+    }
+}
+
+/// With a `head` this wide, the names of the star come first.
+pub fn neighbours(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, side: f32, mut v: ui.View<starmap_navigator.Msg>, headed: f32 = 0.0) {
+    v.scroll("neighbours-${s.selected}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: side - 8.0, top: 8.0, right: side - 8.0, bottom: 16.0 } }) { mut v =>
+        if headed > 0.0 { head(s, t, headed, 8.0, mut v) }
+        v.col("top", ui.Box { gap: 4.0, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
+            let from = if s.selected == s.sun { "the Sun" } else { s.catalog.stars[s.selected].name.clone() }
+            words(mut v, "what", low(t, if s.near.len() == starmap_navigator.reach.NEIGHBOURS { "The ten nearest, with their distance from $from" } else { "With their distance from $from" }), 13.0, t.face.plain, t.quiet)
+            switch(mut v, t, "filtered", "Only what the filters show", s.near_filtered, .NearFiltered)
+        }
+        if s.near.is_empty() {
+            v.row("none", ui.Box { pad: ui.Insets.xy(8.0, 8.0) }) { mut v => words(mut v, "text", low(t, "The filters hide every star."), 14.0, t.face.plain, t.quiet) }
+        }
+        let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(t.text.with_alpha(0.06)), pressed_bg: .Some(t.text.with_alpha(0.12)), pad: ui.Insets.xy(8.0, 7.0) })
+        for i in 0..s.near.len() {
+            let n = s.near[i]
+            v.col_ix(i, ui.Box { gap: 2.0, style: st }) { mut v =>
+                v.on_click(.Pick { star: n.star })
+                two_ends(mut v, t, "first", s.catalog.stars[n.star].name, starmap_navigator.facts.ly(n.ly), true, starmap_navigator.notes.has(s, n.star))
+                two_ends(mut v, t, "second", low(t, starmap_navigator.catalog.kind_name(s.catalog.stars[n.star].kind)), if n.same_system { "same system" } else { "" }, false)
+            }
+        }
+    }
+}
+
+/// The short list for stars that lie on top of each other on the screen.
+pub fn choices(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, room: ui.Size, mut v: ui.View<starmap_navigator.Msg>) {
+    let rows = std.num.min(s.choices.len(), starmap_navigator.map.MOST_CHOICES)
+    let more = s.choices.len() - rows
+    let wide: f32 = 300.0
+    let tall = rows.to_f32() * 34.0 + 34.0 + (if more > 0 { 26.0 } else { 0.0 })
+    let x = std.f32.max(8.0, std.f32.min(room.w - wide - 8.0, s.choices_x + 16.0))
+    let y = std.f32.max(8.0, std.f32.min(room.h - tall - 8.0, s.choices_y - 16.0))
+    v.col("choices-place", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
+        let list = v.style(ui.Style { bg: .Some(t.panel), border_w: t.edge, border: .Some(t.outline), radius: t.radius, pad: ui.Insets.all(t.edge) })
+        v.col("choices", ui.Box { w: .Fixed { pt: wide }, style: list }) { mut v =>
+            let head = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 9.0, right: 12.0, bottom: 7.0 } })
+            v.row("head", ui.Box { align: .Center, gap: 12.0, justify: .SpaceBetween, style: head }) { mut v =>
+                words(mut v, "what", low(t, "Which one?"), 14.0, t.face.plain, t.quiet)
+                v.row("from", ui.Box { w: .Hug }) { mut v => words(mut v, "where", origin(s), 13.0, t.face.plain, t.quiet) }
+            }
+            let row = v.style(ui.Style { bg: .Some(t.panel), hover_bg: .Some(ui.Color.over_srgb(t.panel, t.text, 0.10)), pad: ui.Insets.xy(12.0, 0.0) })
+            for i in 0..rows {
+                let star = s.choices[i]
+                v.row_ix(i, ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, gap: 12.0, justify: .SpaceBetween, style: row }) { mut v =>
+                    v.on_click(.Pick { star })
+                    words(mut v, "name", s.catalog.stars[star].name, 14.0, t.face.strong, t.text)
+                    v.row("far", ui.Box { w: .Hug }) { mut v => words(mut v, "ly", "${std.text.fmt_f32_fixed(starmap_navigator.distance(s, s.centre, star), 1)} ly", 13.0, t.face.mono, t.quiet) }
+                }
+            }
+            if more > 0 {
+                let foot = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 4.0, right: 12.0, bottom: 6.0 } })
+                v.row("foot", ui.Box { style: foot }) { mut v => words(mut v, "more", "$more more here. Zoom in to tell them apart.", 12.0, t.face.plain, t.quiet) }
+            }
+        }
+    }
+}
+
+/// The settings that routes and reach share: the longest hop, the allowed stops, and what the best route is.
+pub fn hops(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, w: f32, mut v: ui.View<starmap_navigator.Msg>) {
+    v.col("hops", ui.Box { w: .Fixed { pt: w }, h: .Fill, gap: if t.look == .Brass || t.look == .Stamp { 10.0 } else { 8.0 } }) { mut v =>
+        longest(s, t, w, if t.look == .Brass { 88.0 } else if t.look == .Stamp { 102.0 } else { 80.0 }, mut v)
+        if t.look == .Stamp { let third = (w - 12.0) / 3.0; kinds(s, t, mut v, third); goals(s, t, mut v, third); return }
+        if t.look == .Brass { kinds(s, t, mut v); goals(s, t, mut v); return }
+        v.row("stops", ui.Box { gap: 12.0 }) { mut v =>
+            named(mut v, t, "Stops")
+            kinds(s, t, mut v)
+        }
+        v.row("goals", ui.Box { gap: 12.0 }) { mut v =>
+            named(mut v, t, "Best route")
+            goals(s, t, mut v)
+        }
+    }
+}
+
+/// How wide the number behind a slider can get.
+priv fn number_wide(t: starmap_navigator.theme.Theme) -> f32 { if t.round { 50.0 } else if t.look == .Tube { 66.0 } else { 58.0 } }
+
+/// The longest hop: its name, `label` points wide, a slider and the number.
+pub fn longest(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, w: f32, label: f32, mut v: ui.View<starmap_navigator.Msg>) {
+    let far = "${starmap_navigator.facts.number(s.travel.hop.to_f64())} ly"
+    v.row("longest", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 28.0 }, gap: 12.0, align: .Center }) { mut v =>
+        v.row("what", ui.Box { w: .Fixed { pt: label } }) { mut v => if t.look == .Stamp { heading(mut v, t, "Longest hop", 15.0, t.text) } else { words(mut v, "text", caps(t, "Longest hop"), if t.round { 13.0 } else { 14.0 }, t.face.plain, t.quiet) } }
+        slider(mut v, t, "slider", "Longest hop, $far", s.travel.hop, Track { min: starmap_navigator.travel.LEAST_HOP, max: starmap_navigator.travel.MOST_HOP, step: 0.5, big: 2.0, ink: t.route }, w - label - number_wide(t) - 24.0) { ly => .Hop { ly } }
+        v.row("value", ui.Box { w: .Fixed { pt: number_wide(t) }, justify: .End }) { mut v => v.row("end", ui.Box { w: .Hug }) { mut v => words(mut v, "text", far, 14.0, if t.look == .Brass { t.face.mono_strong } else { t.face.strong }, t.route) } }
+    }
+}
+
+/// The allowed stops, in two rows.
+pub fn kinds(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, mut v: ui.View<starmap_navigator.Msg>, wide: f32 = 0.0) {
+    v.col("kinds", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+        v.row("first", ui.Box { gap: 6.0 }) { mut v => for i in 0..3u64 { kind(mut v, s, t, i, wide) } }
+        v.row("second", ui.Box { gap: 6.0 }) { mut v => for i in 3..starmap_navigator.travel.KINDS { kind(mut v, s, t, i, wide) } }
+    }
+}
+
+pub fn is_kind(s: starmap_navigator.App, i: u64) -> bool { s.travel.kinds & (1u32 << i.to_u32()) != 0u32 }
+
+/// What makes a route the best one, in the order of the buttons.
+pub fn goal(i: u64) -> starmap_navigator.route.Goal { match i { 0 => .FewestHops, 1 => .ShortestWay, _ => .SmallestHops } }
+
+pub fn goal_name(i: u64) -> str { match i { 0 => "Fewest hops", 1 => "Shortest way", _ => "Smallest hops" } }
+
+pub fn goals(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, mut v: ui.View<starmap_navigator.Msg>, wide: f32 = 0.0) {
+    let key: [str] = ["fewest", "shortest", "smallest"]
+    v.row("kinds", ui.Box { w: .Fill, gap: 6.0 }) { mut v => for i in 0..3u64 { chip(mut v, t, key[i], goal_name(i), s.travel.goal == goal(i), .Goal { goal: goal(i) }, wide) } }
+}
+
+/// What a line of settings is about, at its left end.
+priv fn named(mut v: ui.View<starmap_navigator.Msg>, t: starmap_navigator.theme.Theme, label: str) {
+    v.row("what", ui.Box { w: .Fixed { pt: 80.0 }, h: .Fixed { pt: 28.0 }, align: .Center }) { mut v => words(mut v, "text", label, 14.0, t.face.plain, t.quiet) }
+}
+
+priv fn kind(mut v: ui.View<starmap_navigator.Msg>, s: starmap_navigator.App, t: starmap_navigator.theme.Theme, i: u64, wide: f32) {
+    chip(mut v, t, "kind-$i", starmap_navigator.travel.kind_name(i), is_kind(s, i), .Stop { kind: i }, wide)
+}
+
+/// "the Sun", but "Tau Ceti".
+pub fn called(s: starmap_navigator.App, star: u64) -> str { if star == s.sun { "the Sun" } else { s.catalog.stars[star].name.clone() } }
+
+/// The route with its numbers and stops, the ship's speed, and how long it all takes.
+pub fn flight(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, w: f32, mut v: ui.View<starmap_navigator.Msg>) {
+    let lost = s.travel.to.is_some() && s.travel.route.is_none()
+    let strip = starmap_navigator.travel.strip(s.travel.hops, w, s.travel.moved)
+    let stops = s.travel.stops.len()
+    let shown = strip.at.len()
+    let ship: f32 = if t.look == .Brass { 38.0 } else { 28.0 }
+    v.col("flight", ui.Box { w: .Fixed { pt: w }, h: .Fill, gap: 4.0 }) { mut v =>
+        v.row("result", ui.Box { h: .Fixed { pt: 28.0 }, gap: 10.0, align: .Center }) { mut v =>
+            v.row("numbers", ui.Box { w: .Fill, align: .Baseline }) { mut v => numbers(s, t, mut v, w < 700.0 && stops > shown) }
+            pager(s, t, strip.first, shown, mut v)
+            ends(s, t, mut v)
+            expand(t, mut v)
+        }
+        v.row("ship", ui.Box { h: .Fixed { pt: ship }, gap: 10.0, align: .Center }) { mut v =>
+            speed(s, t, if t.look == .Brass { std.f32.max(80.0, std.f32.min(150.0, w - 560.0)) } else { std.f32.max(80.0, std.f32.min(170.0, w - 520.0)) }, mut v)
+            engine_link(s, t, mut v)
+            v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
+            clocks(s, t, mut v)
+        }
+        if lost { no_way(s, t, mut v) } else if stops > 1 { stop_strip(s, t, strip, w, mut v) }
+    }
+}
+
+/// Which stops of a long route are visible, and the way to the others.
+pub fn pager(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, first: u64, shown: u64, mut v: ui.View<starmap_navigator.Msg>) {
+    let stops = s.travel.stops.len()
+    if stops <= shown { return }
+    words(mut v, "part", "${first + 1} to ${first + shown} of $stops", 13.0, t.face.plain, t.quiet)
+    arrow(mut v, t, "earlier", "Earlier stops", false, first > 0, .Strip { by: -1.0, most: (stops - shown).to_f32() })
+    arrow(mut v, t, "later", "Later stops", true, first + shown < stops, .Strip { by: 1.0, most: (stops - shown).to_f32() })
+}
+
+/// What to do with a whole route.
+pub fn ends(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, mut v: ui.View<starmap_navigator.Msg>) {
+    if s.travel.to.is_none() { return }
+    travel_link(mut v, t, "swap", "Swap", .TurnBack)
+    travel_link(mut v, t, "clear", "Clear", .NoRoute)
+}
+
+/// The ship's speed: its name, a slider and the number.
+pub fn speed(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, w: f32, mut v: ui.View<starmap_navigator.Msg>, brief: bool = false) {
+    words(mut v, "what", caps(t, "Ship speed"), if t.round { 13.0 } else { 14.0 }, t.face.plain, t.quiet)
+    speed_slider(mut v, s, t, "slider", w)
+    words(mut v, "value", if brief || t.round || ((t.look == .Brass || t.look == .Stamp) && w < 100.0) { starmap_navigator.travel.speed_sign(s.travel.drive) } else { starmap_navigator.travel.speed_name(s.travel.drive) }, 14.0, t.face.medium, t.route)
+}
+
+pub fn engine_link(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, mut v: ui.View<starmap_navigator.Msg>) {
+    travel_link(mut v, t, "engine", "Engine", .Engine)
+    v.describe_switch(s.travel.engine_open)
+}
+
+/// The switch for the reach, for themes that have no tab for it.
+pub fn reach_switch(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, mut v: ui.View<starmap_navigator.Msg>) {
+    let on = s.travel.reach.is_some()
+    v.row("reach-place", ui.Box { w: .Fixed { pt: 88.0 } }) { mut v => switch(mut v, t, "reach", "Reach", on, .Reach { on: !on }) }
+}
+
+/// Words that work like a button, in the colour of the route.
+pub fn travel_link(mut v: ui.View<starmap_navigator.Msg>, t: starmap_navigator.theme.Theme, key: str, label: str, move msg: starmap_navigator.Msg) {
+    if t.look == .Tube {
+        // A frame shows that these words can be pressed.
+        let framed = v.style(ui.Style {
+            bg: .Some(t.ground), hover_bg: .Some(ui.Color.over_srgb(t.ground, t.text, 0.14)), pressed_bg: .Some(ui.Color.over_srgb(t.ground, t.text, 0.24))
+            border_w: t.edge, border: .Some(t.quiet), color: .Some(t.accent), font: sized(14.0, t.face.plain), pad: ui.Insets.xy(8.0, over(30.0, 14.0, t.face.plain, 0.0))
+        })
+        v.button_box(key, caps(t, label), .Hug, .Fixed { pt: 30.0 }, framed, move msg)
+        v.describe_label(label)
+        return
+    }
+    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(t.route.with_alpha(0.14)), pressed_bg: .Some(t.route.with_alpha(0.24)), color: .Some(if t.look == .Brass { t.title_ink } else { t.route }), font: sized(14.0, t.face.plain), pad: ui.Insets.xy(4.0, if t.look == .Plain { 3.0 } else { 0.0 }), radius: t.corner(24.0) })
+    v.button_box(key, caps(t, label), .Hug, .Hug, st, move msg)
+    if is_other(t) { v.describe_label(label) }
+}
+
+priv fn arrow(mut v: ui.View<starmap_navigator.Msg>, t: starmap_navigator.theme.Theme, key: str, label: str, right: bool, on: bool, move msg: starmap_navigator.Msg) {
+    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(t.route.with_alpha(0.14)), pressed_bg: .Some(t.route.with_alpha(0.24)) })
+    v.stack(key, ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, style: st }) { mut v =>
+        if on { v.on_click(move msg) }
+        v.describe_label(label)
+        let d: f32 = if right { 4.0 } else { -4.0 }
+        let out: Vec<ui.engine.TriInst> = [ui.engine.tri_solid(12.0 - d, 6.0, 12.0 + d, 12.0, 12.0 - d, 18.0, t.route, if on { 1.0 } else { 0.25 }, ui.engine.NO_CLIP, 0u32)]
+        v.tris(out.view_of())
+    }
+}
+
+/// The result of the route in two parts: the most important, and the rest. One of them can be empty.
+/// A `brief` one leaves out the longest hop, which the strip below shows too.
+pub fn result(s: starmap_navigator.App, brief: bool = false) -> (str, str) {
+    if s.travel.to is .Some(to) {
+        if s.travel.route is .Some(r) {
+            let n = r.path.len() - 1
+            let main = "${if n == 1 { "1 hop" } else { "$n hops" }}, ${starmap_navigator.facts.ly(r.total)}"
+            if starmap_navigator.travel.is_light(s.travel.drive) { return (main, if brief { "Only light can do this." } else { ONLY_LIGHT }) }
+            let direct = "${starmap_navigator.facts.ly(starmap_navigator.distance(s, s.travel.from, to))} direct"
+            return (main, if n > 1 && brief { direct } else if n > 1 { "$direct, longest ${starmap_navigator.facts.ly(r.longest)}" } else { "" })
+        }
+        return ("No route to ${called(s, to)} with ${starmap_navigator.facts.number(s.travel.hop.to_f64())} ly hops.", "")
+    }
+    if s.travel.stops.len() > 1 { return ("", "Straight from ${called(s, s.travel.from)} to ${called(s, s.selected)}. Choose \"Route here\" to go in hops.") }
+    ("", "Starts at ${called(s, s.travel.from)}. Select a star and choose \"Route here\".")
+}
+
+pub fn numbers(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, mut v: ui.View<starmap_navigator.Msg>, brief: bool = false) {
+    let main = v.style(ui.Style { font: sized(if t.look == .Tube && v.width() < starmap_navigator.theme.NARROW { 14.0 } else { 16.0 }, t.face.strong), color: .Some(if t.look == .Tube { t.route } else { t.text }) })
+    let rest = v.style(ui.Style { font: sized(14.0, t.face.plain), color: .Some(t.quiet) })
+    let (one, two) = result(s, brief)
+    if two.is_empty() { v.text_box("none", one, .Fill, .Hug, main); return }
+    if one.is_empty() { v.text_box("rest", two, .Fill, .Hug, rest); return }
+    v.row("main", ui.Box { w: .Hug }) { mut v => v.text("text", one, main) }
+    // Beside the clocks and buttons of Green, there would be room for two letters.
+    if t.look == .Tube && brief { return }
+    v.text_box("rest", if starmap_navigator.travel.is_light(s.travel.drive) { ". $two" } else { ", $two" }, .Fill, .Hug, rest)
+}
+
+/// How long the flight takes. Nothing when there is none.
+pub fn clocks(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, mut v: ui.View<starmap_navigator.Msg>) {
+    if s.travel.arrivals.is_empty() { return }
+    let end = s.travel.arrivals[s.travel.arrivals.len() - 1]
+    let one = v.style(ui.Style { font: sized(if t.round { 14.0 } else { 15.0 }, t.face.strong), color: .Some(t.text) })
+    let two = v.style(ui.Style { font: sized(if t.round { 13.0 } else { 14.0 }, t.face.plain), color: .Some(t.quiet) })
+    if t.look == .Brass { starmap_navigator.theme_dark.sealed(s, end, mut v); return }
+    if t.look == .Tube {
+        let amber = v.style(ui.Style { bg: .Some(t.route), pad: ui.Insets.xy(10.0, 4.0) })
+        v.row("clocks", ui.Box { w: .Hug, style: amber }) { mut v => words(mut v, "text", "${starmap_navigator.travel.years(end.outside)} years${if v.width() < starmap_navigator.theme.NARROW { "" } else { " outside" }}, ${starmap_navigator.travel.years(end.on_board)} on board", 13.0, t.face.plain, t.on_route) }
+        return
+    }
+    v.row("clocks", ui.Box { w: .Hug, gap: 4.0, align: .Baseline }) { mut v =>
+        v.text("outside", "${starmap_navigator.travel.years(end.outside)} years", one)
+        v.text("so", "outside,", two)
+        v.text("aboard", starmap_navigator.travel.years(end.on_board), one)
+        v.text("there", "on board", two)
+    }
+}
+
+pub fn no_way(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, mut v: ui.View<starmap_navigator.Msg>) {
+    let need = starmap_navigator.travel.enough(s.travel.least ?? 0.0)
+    let say = "The shortest limit that works is ${starmap_navigator.facts.number(need.to_f64())} ly."
+    v.row("help", ui.Box { h: .Fill, gap: 16.0, align: .Center }) { mut v =>
+        if need <= starmap_navigator.travel.MOST_HOP {
+            v.row("text", ui.Box { w: .Hug }) { mut v => words(mut v, "say", low(t, say), 14.0, t.face.plain, t.text) }
+            v.row("use", ui.Box { w: .Fixed { pt: 80.0 } }) { mut v => act(mut v, t, "it", "Use it", t.route, t.on_route, true, .Hop { ly: need }, 80.0) }
+        } else { words(mut v, "say", "$say That is more than the slider allows. Allow more kinds of stops.", 14.0, t.face.plain, t.text) }
+    }
+}
+
+/// Every stop with its name and arrival, and the length of each hop.
+pub fn stop_strip(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, strip: starmap_navigator.travel.Strip, w: f32, mut v: ui.View<starmap_navigator.Msg>) {
+    let last = s.travel.stops.len() - 1
+    let shown = strip.at.len()
+    let half = strip.wide * 0.5
+    // How far down the line is, how far below it the names begin, and how large they are.
+    let (y, below, big): (f32, f32, f32) = match t.look { .Brass => (35.0, 18.0, 14.6), .Tube => (29.0, 13.0, 15.0), .Stamp => (29.0, 13.0, 14.0), _ => if t.metro { (25.0, 11.0, 13.0) } else { (24.0, 10.0, 13.0) } }
+    let flown = s.travel.to.is_some()
+    let line = v.style(ui.Style { clip_children: true })
+    v.stack("strip", ui.Box { w: .Fixed { pt: w }, h: .Fill, style: line }) { mut v =>
+        v.stack("line", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.decorative()
+            let out: Vec<ui.engine.TriInst> = []
+            if t.look == .Brass { starmap_navigator.theme_dark.rail(mut out, s, t, strip, w, y, flown); v.tris(out.view_of()); return }
+            let wide: f32 = if t.metro { 6.0 } else if t.round || t.look == .Tube { 3.0 } else { 2.0 }
+            for i in 1..shown { starmap_navigator.sky.line(mut out, strip.at[i - 1], y, strip.at[i], y, wide, t.route, if flown { 1.0 } else { 0.45 }) }
+            // The line goes on where the strip doesn't show everything.
+            if strip.first > 0 { starmap_navigator.sky.line(mut out, 0.0, y, strip.at[0], y, wide, t.route, 0.45) }
+            if strip.first + shown <= last { starmap_navigator.sky.line(mut out, strip.at[shown - 1], y, w, y, wide, t.route, 0.45) }
+            for i in 0..shown {
+                let ink = t.ink(s.marks[s.travel.stops[strip.first + i]])
+                if t.round {
+                    // The same mark as on the map of Dial.
+                    starmap_navigator.sky.spot(mut out, strip.at[i], y, 8.5, t.route, 1.0, 1.0, 28)
+                    starmap_navigator.sky.spot(mut out, strip.at[i], y, 6.0, t.ground, 1.0, 1.0, 24)
+                    starmap_navigator.sky.spot(mut out, strip.at[i], y, 3.5, ink, 1.0, 1.0, 16)
+                    continue
+                }
+                if t.look == .Tube {
+                    for (half, ink) in [(10.0f32, t.route), (7.0, t.ground), (3.5, ink)] { starmap_navigator.sky.block(mut out, strip.at[i] - half, y - half, half * 2.0, half * 2.0, ink) }
+                    continue
+                }
+                if t.look == .Stamp { starmap_navigator.sky.spot(mut out, strip.at[i], y, if strip.first + i == last { 8.0 } else { 5.0 }, t.lit, 1.0, 1.0, 24); continue }
+                starmap_navigator.sky.spot(mut out, strip.at[i], y, if t.metro { 10.0 } else { 7.0 }, t.route, 1.0, 0.95, 24)
+                starmap_navigator.sky.spot(mut out, strip.at[i], y, if t.metro { 6.0 } else { 5.0 }, if t.metro { t.ground } else { ink }, 1.0, if t.metro { 1.0 } else { 0.95 }, 20)
+            }
+            v.tris(out.view_of())
+        }
+        v.stack("lengths", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.decorative()
+            let cruise = starmap_navigator.travel.cruise(s.travel.drive)
+            for i in 1..shown {
+                let leg = strip.first + i - 1
+                let top = s.travel.arrivals[leg].top_speed
+                let far = "${std.text.fmt_f64_fixed(s.travel.hops[leg], 2)} ly"
+                let text = if top < cruise - 0.0000005 { "$far, top ${short(top)}" } else { far }
+                let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(strip.at[i - 1], if t.look == .Brass { 8.0 } else { 1.0 }, strip.at[i] - strip.at[i - 1], if t.look == .Plain { 16.0 } else { 22.0 }), color: if t.metro || t.look == .Stamp { t.quiet } else { t.route }, font: if t.look == .Plain { aligned(12.0, t.face.mono, .Center) } else if t.look == .Stamp { aligned(13.0, t.face.mono, .Center) } else { aligned(13.0, t.face.mono_strong, .Center) } })
+            }
+        }
+        let card = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(t.text.with_alpha(0.06)), pressed_bg: .Some(t.text.with_alpha(0.12)), radius: if t.round { 10.0 } else { 0.0 } })
+        // Dial has wide letters. When one line would be too long, all of them say it shorter.
+        let aboard = "on board"
+        for i in 0..shown { if starmap_navigator.labels.width(s.widths.plain, arrival(s, strip.first + i, "on board"), 12.0) > half * 2.0 - 10.0 { aboard = "aboard" } }
+        v.row("stops", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: strip.at[0] - half + 2.0, top: 14.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            for i in 0..shown {
+                let n = strip.first + i
+                let star = s.travel.stops[n]
+                if i > 0 { v.rect("gap-$i", ui.Box { w: .Fixed { pt: std.f32.max(0.0, strip.at[i] - strip.at[i - 1] - half * 2.0 + 4.0) }, h: .Fixed { pt: 1.0 } }) }
+                // Named by its place, not by its stop: when the box under the pointer goes away, the rest of the scrolling is lost.
+                v.col_ix(i, ui.Box { w: .Fixed { pt: half * 2.0 - 4.0 }, pad: ui.Insets { left: 2.0, top: y + below - 14.0, right: 2.0, bottom: 1.0 }, style: card }) { mut v =>
+                    v.on_click(.Pick { star })
+                    let (one, two) = starmap_navigator.labels.halves(s.widths.strong, s.catalog.stars[star].name, big, half * 2.0 - 8.0)
+                    middle(mut v, "one", one, big, t.face.strong, t.text)
+                    if !two.is_empty() { middle(mut v, "two", two, big, t.face.strong, t.text) }
+                    middle(mut v, "when", arrival(s, n, aboard), 12.0, t.face.plain, t.quiet)
+                }
+            }
+        }
+    }
+    scrolls(s, shown, mut v)
+}
+
+/// When the ship is at this stop, for the world and for the crew.
+priv fn arrival(s: starmap_navigator.App, n: u64, aboard: str) -> str {
+    if n == 0 { return "start" }
+    let a = s.travel.arrivals[n - 1]
+    "year ${starmap_navigator.travel.years(a.outside)}, $aboard ${starmap_navigator.travel.years(a.on_board)}"
+}
+
+/// Scrolling on the box before it goes through a long route.
+pub fn scrolls(s: starmap_navigator.App, shown: u64, mut v: ui.View<starmap_navigator.Msg>) {
+    if s.travel.stops.len() <= shown { return }
+    let most = (s.travel.stops.len() - shown).to_f32()
+    v.on_input_masked(ui.InputMask.of(.Wheel)) { move e =>
+        if e.kind is .Wheel { dx, dy, .. } {
+            let d = if std.f32.abs(dx) > std.f32.abs(dy) { dx } else { dy }
+            .Send(.Strip { by: d / 60.0, most })
+        } else { .Pass }
+    }
+}
+
+priv fn middle(mut v: ui.View<starmap_navigator.Msg>, key: str, text: str, size: f32, face: u8, ink: ui.Color) {
+    v.row(key, ui.Box { justify: .Center }) { mut v => v.row("in", ui.Box { w: .Hug }) { mut v => words(mut v, "text", text, size, face, ink) } }
+}
+
+/// A speed that isn't rounded up to light speed.
+priv fn short(speed: f64) -> str { starmap_navigator.facts.number(std.f64.floor(speed * 1000.0) / 1000.0) }
+
+pub fn speed_slider(mut v: ui.View<starmap_navigator.Msg>, s: starmap_navigator.App, t: starmap_navigator.theme.Theme, key: str, w: f32) {
+    let all = starmap_navigator.travel.speeds()
+    let label = "Ship speed, ${starmap_navigator.travel.speed_name(s.travel.drive)}"
+    slider(mut v, t, key, label, starmap_navigator.travel.between(all, s.travel.drive.speed), Track { min: 0.0, max: (all.len() - 1).to_f32(), big: 4.0, ink: t.route }, w) { step => .Speed { step } }
+}
+
+/// A setting on one line: its name, a slider and its value. `main` ones have the letters of a title in Blood.
+priv fn dial_in(mut v: ui.View<starmap_navigator.Msg>, t: starmap_navigator.theme.Theme, key: str, name: str, shown: str, value: f32, k: Track, w: f32, label: f32, number: f32, send: |f32| -> starmap_navigator.Msg, main: bool = false, said: str = "") {
+    v.row(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 28.0 }, gap: 12.0, align: .Center }) { mut v =>
+        // Without a label, the name is above it.
+        if label > 0.0 { v.row("what", ui.Box { w: .Fixed { pt: label } }) { mut v => if main && t.look == .Stamp { heading(mut v, t, name, 15.0, t.text) } else { words(mut v, "text", caps(t, name), if t.round { 13.0 } else { 14.0 }, t.face.plain, t.quiet) } } }
+        slider(mut v, t, "slider", "$name, ${if said.is_empty() { shown } else { said }}", value, k, w - label - number - (if label > 0.0 { 24.0 } else { 12.0 }), send)
+        v.row("value", ui.Box { w: .Fixed { pt: number }, justify: .End }) { mut v => v.row("end", ui.Box { w: .Hug }) { mut v => words(mut v, "text", shown, 14.0, if t.look == .Brass { t.face.mono_strong } else { t.face.strong }, if t.look == .Keys { t.text } else { t.route }) } }
+    }
+}
+
+/// How wide the name of a setting is. The letters of the themes differ a lot.
+priv fn name_wide(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, name: str) -> f32 {
+    if t.id == .Bridge { return 92.0 }
+    std.f32.ceil(starmap_navigator.labels.width(s.widths.plain, caps(t, name), if t.round { 13.0 } else { 14.0 })) + 2.0
+}
+
+/// The same for its value.
+priv fn value_wide(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, value: str) -> f32 { std.f32.ceil(starmap_navigator.labels.width(if t.look == .Brass { s.widths.mono } else { s.widths.strong }, value, 14.0)) + 4.0 }
+
+/// The building time. The longest hop above it has the same `label`.
+pub fn building(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, w: f32, label: f32, number: f32, mut v: ui.View<starmap_navigator.Msg>, main: bool = false) {
+    dial_in(mut v, t, "building", "Building time", many(s.planner.building.to_u64(), "year"), s.planner.building, Track { min: 0.0, max: starmap_navigator.planner.MOST_BUILDING, ink: t.route }, w, label, number, { years => .Building { years } }, main)
+}
+
+/// The settings that the route and the expansion share, and how long a new base builds.
+pub fn growth(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, w: f32, mut v: ui.View<starmap_navigator.Msg>) {
+    let stamp = t.look == .Stamp
+    let label: f32 = if stamp { 118.0 } else { std.f32.max(name_wide(s, t, "Longest hop"), name_wide(s, t, "Building time")) }
+    let number: f32 = if t.id == .Bridge { 66.0 } else { value_wide(s, t, "200 years") }
+    v.col("growth", ui.Box { w: .Fixed { pt: w }, h: .Fill, gap: if t.look == .Brass || stamp { 10.0 } else { 8.0 } }) { mut v =>
+        let far = "${starmap_navigator.facts.number(s.travel.hop.to_f64())} ly"
+        dial_in(mut v, t, "longest", "Longest hop", far, s.travel.hop, Track { min: starmap_navigator.travel.LEAST_HOP, max: starmap_navigator.travel.MOST_HOP, step: 0.5, big: 2.0, ink: t.route }, w, label, number, { ly => .Hop { ly } }, true)
+        kinds(s, t, mut v, if stamp { (w - 12.0) / 3.0 } else { 0.0 })
+        building(s, t, w, label, number, mut v, true)
+    }
+}
+
+/// "1 hop", "20 years".
+pub fn many(n: u64, what: str) -> str { if n == 1 { "1 $what" } else { "${starmap_navigator.facts.grouped(n)} ${what}s" } }
+
+/// The expansion: where it begins, the ships, what happens to the selected star, and the years.
+pub fn planner(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, w: f32, mut v: ui.View<starmap_navigator.Msg>) {
+    let tight = w < 860.0
+    v.col("planner", ui.Box { w: .Fixed { pt: w }, h: .Fill, gap: if t.look == .Brass || t.look == .Stamp { 8.0 } else { 4.0 } }) { mut v =>
+        v.row("start", ui.Box { h: .Fixed { pt: 28.0 }, gap: 10.0, align: .Center }) { mut v =>
+            begins(s, t, mut v)
+            v.row("missing", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .End }) { mut v => missing(s, t, mut v) }
+            back(t, mut v)
+        }
+        v.row("ships", ui.Box { h: .Fixed { pt: 28.0 }, gap: 10.0, align: .Center }) { mut v =>
+            speed(s, t, if tight { 80.0 } else { 130.0 }, mut v, tight)
+            engine_link(s, t, mut v)
+            v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } })
+            ships(s, t, if tight && t.id != .Bridge { 280.0 } else if tight { 326.0 } else { 390.0 }, mut v, tight && t.id != .Bridge)
+        }
+        so_far(s, t, 208.0, mut v)
+        years(s, t, w, if t.look == .Brass || t.look == .Stamp { 48.0 } else { 34.0 }, mut v)
+    }
+}
+
+/// Where the expansion begins, and where else it could.
+pub fn begins(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, mut v: ui.View<starmap_navigator.Msg>) {
+    let start = s.planner.start ?? s.centre
+    v.row("from", ui.Box { w: .Hug, gap: 6.0, align: .Baseline }) { mut v =>
+        words(mut v, "what", caps(t, "From"), if t.round { 13.0 } else { 14.0 }, t.face.plain, t.quiet)
+        words(mut v, "name", called(s, start), if t.look == .Plain && !t.round { 16.0 } else { 14.0 }, t.face.strong, t.text)
+    }
+    if s.centre != start { travel_link(mut v, t, "centre", "Use centre", .SpreadFrom { star: s.centre }); v.describe_label("Start at the centre of the map") }
+    if s.selected != start && s.selected != s.centre { travel_link(mut v, t, "selected", "Use selected star", .SpreadFrom { star: s.selected }); v.describe_label("Start at the selected star") }
+}
+
+/// The way back to the route.
+pub fn back(t: starmap_navigator.theme.Theme, mut v: ui.View<starmap_navigator.Msg>) {
+    travel_link(mut v, t, "route", "Route", .Expansion { on: false })
+    v.describe_label("Back to the route")
+}
+
+/// The way to the expansion.
+pub fn expand(t: starmap_navigator.theme.Theme, mut v: ui.View<starmap_navigator.Msg>) { travel_link(mut v, t, "expansion", "Expansion", .Expansion { on: true }) }
+
+pub fn ships(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, w: f32, mut v: ui.View<starmap_navigator.Msg>, brief: bool = false) {
+    let all = s.planner.ships == 0
+    let most = (starmap_navigator.planner.MOST_SHIPS + 1).to_f32()
+    let (label, number): (f32, f32) = if t.id == .Bridge { (112.0, 98.0) } else { (name_wide(s, t, "Ships per launch"), value_wide(s, t, if brief { "all" } else { "enough for all" })) }
+    dial_in(mut v, t, "number", "Ships per launch", if all && brief { "all" } else if all { "enough for all" } else { "${s.planner.ships}" }, if all { most } else { s.planner.ships.to_f32() }, Track { min: 1.0, max: most, big: 5.0, ink: t.route }, w, label, number, { number => .Ships { number } }, false, if all { "enough for all" } else { "" })
+}
+
+/// The year with its bases, and what happens to the selected star. The first part is at least `first` points wide.
+pub fn so_far(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, first: f32, mut v: ui.View<starmap_navigator.Msg>) {
+    v.row("result", ui.Box { h: .Fixed { pt: 20.0 }, gap: 16.0, align: .Baseline }) { mut v =>
+        // As wide as the most that it will say, so the words behind it stay where they are while it plays.
+        let most = if s.planner.spread is .Some(r) { "Year ${starmap_navigator.facts.grouped(starmap_navigator.planner.last(s).to_u64())}: ${many(r.order.len(), "base")}" } else { "" }
+        let wide = if t.id == .Bridge { first } else { starmap_navigator.labels.width(s.widths.strong, caps(t, most), 15.0) + 12.0 }
+        v.row("now", ui.Box { w: .Fixed { pt: wide } }) { mut v => words(mut v, "text", caps(t, now(s)), 15.0, t.face.strong, if t.look == .Tube { t.route } else { t.text }) }
+        let st = v.style(ui.Style { font: sized(14.0, t.face.plain), color: .Some(t.quiet) })
+        v.text_box("star", low(t, fate(s)), .Fill, .Hug, st)
+    }
+}
+
+/// The year in which a ship reaches the selected star.
+pub fn reached(s: starmap_navigator.App) -> Option<f32> {
+    let .Some(r) = s.planner.spread else { return .None }
+    if s.selected == r.start || r.year[s.selected] >= starmap_navigator.expansion.NEVER { return .None }
+    .Some(r.year[s.selected].to_f32())
+}
+
+/// What the slider of the years goes through. The mark is where the selected star is reached.
+pub fn year_track(s: starmap_navigator.App, ink: ui.Color) -> Track {
+    let end = starmap_navigator.planner.last(s).to_f32()
+    Track { min: 0.0, max: end, big: std.f32.max(1.0, std.f32.round(end / 20.0)), limit: reached(s), ink }
+}
+
+/// The years: play, the curve of the bases, and the slider.
+pub fn years(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, w: f32, tall: f32, mut v: ui.View<starmap_navigator.Msg>) {
+    v.row("years", ui.Box { h: .Fixed { pt: tall + 26.0 }, gap: 12.0, align: .End }) { mut v =>
+        if !s.still { play_button(s, t, mut v) }
+        let wide = if s.still { w } else { w - 48.0 }
+        v.col("time", ui.Box { w: .Fixed { pt: wide }, h: .Fill }) { mut v =>
+            curve(s, t, wide, tall, mut v)
+            slider(mut v, t, "slider", now(s), starmap_navigator.planner.now(s).to_f32(), year_track(s, t.accent), wide) { year => .Year { year } }
+        }
+    }
+}
+
+/// "Year 200: 159 bases".
+pub fn now(s: starmap_navigator.App) -> str {
+    let bases = if s.planner.spread is .Some(r) { r.bases(starmap_navigator.planner.now(s)) } else { 1 }
+    "Year ${starmap_navigator.facts.grouped(starmap_navigator.planner.now(s).to_u64())}: ${many(bases, "base")}"
+}
+
+/// What the expansion means for the selected star.
+pub fn fate(s: starmap_navigator.App) -> str {
+    let .Some(r) = s.planner.spread else { return "" }
+    let name = s.catalog.stars[s.selected].name
+    if r.order.len() == 1 { return "No allowed stop is within ${starmap_navigator.facts.number(s.travel.hop.to_f64())} ly of ${called(s, r.start)}." }
+    if s.selected == r.start { return "The first ships leave ${called(s, s.selected)} in year 0." }
+    if r.year[s.selected] < starmap_navigator.expansion.NEVER { return "$name: year ${starmap_navigator.travel.years(r.year[s.selected])}, from ${called(s, r.from[s.selected])}, ${many(r.hops[s.selected].to_u64(), "hop")}" }
+    if starmap_navigator.travel.allows(s.travel.kinds, s.marks[s.selected].group, s.marks[s.selected].planets) { "$name is never reached." } else { "$name is not an allowed stop." }
+}
+
+/// How many stars no ship ever reaches, and what would help.
+pub fn missing(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, mut v: ui.View<starmap_navigator.Msg>) {
+    let .Some(r) = s.planner.spread else { return }
+    let .Some(need) = r.enough else { return }
+    let hop = starmap_navigator.travel.enough(need)
+    let few = "${starmap_navigator.facts.grouped(r.allowed - r.order.len())} never reached"
+    let helps = hop <= starmap_navigator.travel.MOST_HOP
+    v.row("few", ui.Box { w: .Hug }) { mut v => words(mut v, "text", if helps { few } else { "$few, even with ${starmap_navigator.facts.number(starmap_navigator.travel.MOST_HOP.to_f64())} ly hops" }, 14.0, t.face.plain, t.quiet) }
+    if helps {
+        travel_link(mut v, t, "use", "Use ${starmap_navigator.facts.number(hop.to_f64())} ly", .Hop { ly: hop })
+        v.describe_label("Set the longest hop to ${starmap_navigator.facts.number(hop.to_f64())} light years, so all are reached")
+    }
+}
+
+pub fn play_button(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, mut v: ui.View<starmap_navigator.Msg>) {
+    let stamp = t.look == .Stamp
+    let c = coat(t, false, Coat { base: t.base, line: t.outline, ink: t.accent })
+    let st = v.style(ui.Style { bg: .Some(if stamp { ui.Color.clear() } else { c.base }), hover_bg: .Some(if stamp { t.lit.with_alpha(0.35) } else { ui.Color.over_srgb(c.base, t.text, 0.10) }), pressed_bg: .Some(if stamp { t.lit.with_alpha(0.55) } else { ui.Color.over_srgb(c.base, t.text, 0.20) }), border_w: if stamp { 0.0 } else { t.edge }, border: .Some(c.line), radius: t.corner(36.0) })
+    v.stack("play", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, style: st }) { mut v =>
+        v.on_click(.Play)
+        v.describe_label(if s.planner.playing { "Pause" } else { "Play" })
+        let out: Vec<ui.engine.TriInst> = []
+        if stamp { starmap_navigator.theme_blood.worn(mut out, 0.0, 0.0, 36.0, 36.0, t.lit) }
+        let ink = if stamp { t.on_lit } else { c.ink }
+        if s.planner.playing {
+            starmap_navigator.sky.block(mut out, 12.0, 11.0, 4.0, 14.0, ink)
+            starmap_navigator.sky.block(mut out, 20.0, 11.0, 4.0, 14.0, ink)
+        } else { out.push(ui.engine.tri_solid(13.0, 10.0, 26.0, 18.0, 13.0, 26.0, ink, 1.0, ui.engine.NO_CLIP, 0u32)) }
+        v.tris(out.view_of())
+    }
+}
+
+/// How high the curve is in a year. It counts what is new, and a line of it is always there.
+pub fn height(r: starmap_navigator.expansion.Spread, year: f64, tall: f32) -> f32 { std.f32.max(1.0, (r.bases(year) - 1).to_f32() / std.num.max(r.order.len() - 1, 1).to_f32() * (tall - 2.0)) }
+
+/// The colour of the curve in a year: that of the bases on the map from then, or a pale one for what is still to come.
+pub fn year_ink(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, year: f64, half: f64) -> ui.Color {
+    let now = starmap_navigator.planner.now(s)
+    if year <= now + half { starmap_navigator.sky.blend(t.reach, starmap_navigator.planner.age(now, starmap_navigator.planner.last(s), year)) } else if t.metro { starmap_navigator.theme_chart.theme().line } else { t.outline }
+}
+
+/// How the number of bases grows. The colours are those of the bases on the map, so the curve explains them.
+/// Dark has organ pipes, Green blocks of light and Blood printed lines instead of a surface.
+priv fn curve(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, w: f32, tall: f32, mut v: ui.View<starmap_navigator.Msg>) {
+    v.stack("curve", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: tall } }) { mut v =>
+        v.decorative()
+        let .Some(r) = s.planner.spread else { return }
+        let end = starmap_navigator.planner.last(s)
+        let (every, bar): (f32, f32) = match t.look { .Brass => (8.0, 6.0), .Tube => (8.0, 4.0), .Stamp => (5.0, 3.0), _ => (3.0, 0.0) }
+        // Right above the slider, so its grip always stands under the same year.
+        let pieces = ((w - THUMB) / every).to_u64()
+        let step = (w - THUMB) / pieces.to_f32()
+        let half = end / pieces.to_f64() * 0.5
+        // The colours of Chart are made for paper, not for its blue strip.
+        if t.metro { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(THUMB * 0.5 - 3.0, 0.0, w - THUMB + 6.0, tall), fill: starmap_navigator.theme_chart.theme().panel }) }
+        let out: Vec<ui.engine.TriInst> = []
+        let before = height(r, 0.0, tall)
+        for i in 0..pieces {
+            let year = end * (i + 1).to_f64() / pieces.to_f64()
+            let now = height(r, year, tall)
+            let x = THUMB * 0.5 + i.to_f32() * step
+            let ink = year_ink(s, t, year, half)
+            if bar > 0.0 {
+                // Green has only whole blocks, as its slider.
+                let high = if t.look == .Tube { std.f32.max(2.0, std.f32.round(now / 4.0) * 4.0) } else { std.f32.max(2.0, now) }
+                starmap_navigator.sky.block(mut out, x + (step - bar) * 0.5, tall - high, bar, high, ink)
+            } else { starmap_navigator.sky.quad(mut out, (x, tall - before), (x, tall), (x + step, tall), (x + step, tall - now), ink, ink, true) }
+            before = now
+        }
+        v.tris(out.view_of())
+    }
+}
+
+/// How tall the settings of the ship are.
+pub const ENGINE_TALL: f32 = 452.0
+/// The same in the themes with larger letters.
+pub const ENGINE_LARGE: f32 = 500.0
+
+/// All settings of the ship.
+pub fn engine(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, w: f32, tall: f32, mut v: ui.View<starmap_navigator.Msg>) {
+    let room = w - 40.0
+    let sheet = v.style(ui.Style { bg: .Some(if t.look == .Stamp { t.base } else { t.panel }), radius: t.radius, border_w: if t.round { 1.0 } else { 0.0 }, border: .Some(t.line), pad: ui.Insets.xy(20.0, 16.0) })
+    // Large letters need more room than a low window has.
+    let need = if t.look == .Plain { 0.0 } else { ENGINE_LARGE }
+    let box = ui.Box { w: .Fixed { pt: w }, h: if t.round { .Hug } else { .Fixed { pt: tall } }, gap: 12.0, style: sheet }
+    if tall < need { v.scroll("engine", box) { mut v => ship(s, t, room, mut v) } } else { v.col("engine", box) { mut v => ship(s, t, room, mut v) } }
+}
+
+priv fn ship(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, room: f32, mut v: ui.View<starmap_navigator.Msg>) {
+    let d = s.travel.drive
+    v.col("ship", ui.Box { gap: 12.0 }) { mut v =>
+        v.row("head", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.row("what", ui.Box { w: .Hug }) { mut v => heading(mut v, t, upper(t, "Engine"), 18.0, t.text) }
+            travel_link(mut v, t, "close", "Close", .Engine)
+        }
+        v.col("speed", ui.Box { gap: 4.0 }) { mut v =>
+            words(mut v, "what", low(t, "Cruising speed"), 14.0, t.face.plain, t.quiet)
+            speed_slider(mut v, s, t, "slider", room)
+            v.row("typed", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                let font = sized(14.0, t.face.mono)
+                let st = v.style(ui.Style { bg: .Some(t.ground), border_w: 1.0, border: .Some(if s.travel.wrong { t.route } else { t.outline }), radius: t.corner(30.0), pad: ui.Insets.xy(if t.round { 12.0 } else { 8.0 }, over(30.0, 14.0, t.face.mono, 5.0)), font, color: .Some(t.text), caret_ink: .Some(t.route) })
+                // Empty, the field shows its label. So what one types replaces the speed, and isn't added to it.
+                    v.field("field", starmap_navigator.facts.number(starmap_navigator.travel.cruise(d)), s.travel.typed, ui.FieldSpec { w: .Fixed { pt: 96.0 }, h: .Fixed { pt: 30.0 }, font: .Some(font), style: st }) { move text => .TypeSpeed { text } }
+                    v.describe_label("Cruising speed, from 0.05 to 1")
+                v.on_key(.Enter, ui.Mods {}, .Typed)
+                v.on_key(.Escape, ui.Mods {}, .Typed)
+                words(mut v, "unit", if s.travel.wrong { "must be from 0.05 to 1" } else { "of light speed" }, 14.0, t.face.plain, if s.travel.wrong { t.route } else { t.text })
+            }
+        }
+        v.col("push", ui.Box { gap: 4.0 }) { mut v =>
+            let all = starmap_navigator.travel.pushes()
+            let last = (all.len() - 1).to_f32()
+            let value = if d.push <= 0.0 { "at once" } else { "${starmap_navigator.facts.number(d.push)} Earth gravity" }
+            setting(mut v, t, "Speeding up, braking", value)
+            slider(mut v, t, "slider", "Speeding up and braking, $value", if d.push <= 0.0 { last } else { starmap_navigator.travel.between(all[0..all.len() - 1], d.push) }, Track { min: 0.0, max: last, big: 4.0, ink: t.route }, room) { step => .Push { step } }
+        }
+        // An expansion has its building time instead.
+        if !starmap_navigator.planner.is_on(s) { v.col("pause", ui.Box { gap: 4.0 }) { mut v =>
+            let value = if s.travel.pause == 1.0 { "1 year" } else { "${std.text.fmt_f32_fixed(s.travel.pause, 0)} years" }
+            setting(mut v, t, "Stop at each star", value)
+            slider(mut v, t, "slider", "Stop at each star, $value", s.travel.pause, Track { min: 0.0, max: starmap_navigator.travel.MOST_PAUSE, ink: t.route }, room) { years => .Pause { years } }
+        } }
+        rule(mut v, "line", t.line, true)
+        outcome(s, t, mut v)
+    }
+}
+
+priv fn setting(mut v: ui.View<starmap_navigator.Msg>, t: starmap_navigator.theme.Theme, what: str, value: str) {
+    v.row("line", ui.Box { justify: .SpaceBetween }) { mut v =>
+        v.row("what", ui.Box { w: .Hug }) { mut v => words(mut v, "text", low(t, what), 14.0, t.face.plain, t.quiet) }
+        v.row("value", ui.Box { w: .Hug }) { mut v => words(mut v, "text", value, 14.0, t.face.medium, t.route) }
+    }
+}
+
+const ONLY_LIGHT: str = "Only light can do this. A ship can come close, but never reach it."
+
+/// How long the flight takes, and what is odd about it.
+priv fn outcome(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, mut v: ui.View<starmap_navigator.Msg>) {
+    v.col("outcome", ui.Box { gap: 6.0 }) { mut v =>
+        let growing = starmap_navigator.planner.is_on(s)
+        if growing {
+            let top = starmap_navigator.engine.trip(s.travel.drive, s.travel.hop.to_f64()).top_speed
+            if top < starmap_navigator.travel.cruise(s.travel.drive) - 0.0000005 { words(mut v, "slow", "Even on the longest hop, a ship reaches only ${short(top)}.", 14.0, t.face.plain, t.route) }
+        } else if s.travel.arrivals.len() > 0 {
+            let end = s.travel.arrivals[s.travel.arrivals.len() - 1]
+            words(mut v, "clocks", "${starmap_navigator.travel.years(end.outside)} years pass outside and ${starmap_navigator.travel.years(end.on_board)} on board. The crew ages ${starmap_navigator.travel.years(starmap_navigator.travel.younger(end))} years less.", 14.0, t.face.plain, t.text)
+        }
+        let (many, top) = starmap_navigator.travel.slow_hops(s)
+        let all = if growing { 0 } else { s.travel.arrivals.len() }
+        if many > 0 && all == 1 { words(mut v, "slow", "This hop is too short: the ship reaches only ${short(top)}.", 14.0, t.face.plain, t.route) }
+        if many > 0 && all > 1 { words(mut v, "slow", "${if many == all { "All $all" } else { "$many of $all" }} hops are too short for this speed. On the shortest, the ship reaches only ${short(top)}.", 14.0, t.face.plain, t.route) }
+        if starmap_navigator.travel.is_light(s.travel.drive) { words(mut v, "light", low(t, ONLY_LIGHT), 14.0, t.face.plain, t.route) }
+        words(mut v, "help", low(t, "This leaves out fuel, and whether anyone could build such an engine."), 13.0, t.face.plain, t.quiet)
+    }
+}
+
+/// The columns of the star list: distance, name, temperature, planets.
+const FAR_WIDE: f32 = 70.0
+const HEAT_WIDE: f32 = 88.0
+const PLANETS_WIDE: f32 = 74.0
+/// Beside the list, for the bar that shows how far it is scrolled.
+const BAR: f32 = 14.0
+/// The names of the columns.
+pub const LIST_HEAD: f32 = 32.0
+
+/// The names of the columns. A click sorts by one, a second click the other way round.
+pub fn list_head(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, w: f32, mut v: ui.View<starmap_navigator.Msg>) {
+    v.row("columns", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: LIST_HEAD }, align: .Center }) { mut v =>
+        column(mut v, s, t, "far", "ly", "distance", .Far, FAR_WIDE, true)
+        column(mut v, s, t, "name", "Name", "name", .Name, w - FAR_WIDE - HEAT_WIDE - PLANETS_WIDE - BAR, false)
+        column(mut v, s, t, "heat", "Heat, K", "temperature", .Heat, HEAT_WIDE, true)
+        column(mut v, s, t, "planets", "Planets", "known planets", .Planets, PLANETS_WIDE, true)
+    }
+}
+
+priv fn column(mut v: ui.View<starmap_navigator.Msg>, s: starmap_navigator.App, t: starmap_navigator.theme.Theme, key: str, label: str, speak: str, by: starmap_navigator.stars.By, w: f32, right: bool) {
+    let on = s.list.by == by
+    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(t.text.with_alpha(0.06)), pressed_bg: .Some(t.text.with_alpha(0.12)), color: .Some(if on { t.accent } else { t.quiet }), font: sized(13.0, t.face.strong), pad: ui.Insets.xy(8.0, over(LIST_HEAD, 13.0, t.face.strong, 7.0)), text_align: .Some(if right { .Right } else { .Left }) })
+    v.button_box(key, caps(t, label), .Fixed { pt: w }, .Fixed { pt: LIST_HEAD }, st, .SortBy { by })
+    v.describe_label("Sort by $speak")
+    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+}
+
+/// The star list. `tall` is the room for its rows, and only the visible ones are made.
+pub fn list(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, w: f32, tall: f32, mut v: ui.View<starmap_navigator.Msg>) {
+    let all = s.list.rows.len()
+    if all == 0 {
+        v.row("nothing", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: tall }, pad: ui.Insets.xy(16.0, 12.0) }) { mut v => words(mut v, "text", low(t, "The filters hide every star."), 14.0, t.face.plain, t.quiet) }
+        return
+    }
+    let row = starmap_navigator.stars.ROW
+    let most = starmap_navigator.stars.most(all, tall)
+    let at = std.f32.max(0.0, std.f32.min(most, s.list.at))
+    let first = std.num.min((at / row).to_u64(), all - 1)
+    let many = std.num.min(all - first, (tall / row).to_u64() + 2)
+    // All rows have the same height, so there is no need for a `VList` with 10,000 of them.
+    let shown = ui.ListAt { first, end: first + many, anchor: first, top: first.to_f32() * row - at, sticky: .None, count: all }
+    let page = std.num.max((tall / row).to_u64(), 2) - 1
+    v.row("body", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: tall } }) { mut v =>
+        let clip = v.style(ui.Style { clip_children: true })
+        v.list("rows", ui.Box { w: .Fixed { pt: w - BAR }, h: .Fixed { pt: tall }, style: clip }, shown) { mut v =>
+            for k in 0..many { star_row(mut v, s, t, k, first + k, all, page, tall, w - BAR) }
+        }
+        v.on_input_masked(ui.InputMask.of(.Wheel)) { move e => if e.kind is .Wheel { dy, .. } { .Send(.ListScroll { by: dy, tall }) } else { .Pass } }
+        bar(mut v, t, at, most, tall)
+    }
+}
+
+priv fn star_row(mut v: ui.View<starmap_navigator.Msg>, s: starmap_navigator.App, t: starmap_navigator.theme.Theme, k: u64, row: u64, all: u64, page: u64, tall: f32, w: f32) {
+    let star = s.list.rows[row]
+    let o = s.catalog.stars[star]
+    let on = star == s.selected
+    let noted = starmap_navigator.notes.has(s, star)
+    let base = if on { ui.Color.over_srgb(t.panel, t.accent, if t.dark { 0.20 } else { 0.14 }) } else { t.panel }
+    let st = v.style(ui.Style { bg: .Some(base), hover_bg: .Some(ui.Color.over_srgb(base, t.text, 0.06)), pressed_bg: .Some(ui.Color.over_srgb(base, t.text, 0.12)) })
+    let far = std.text.fmt_f32_fixed(starmap_navigator.distance(s, s.centre, star), 2)
+    let heat = if o.temperature.n is .Some(n) { starmap_navigator.facts.grouped(std.f64.round(n).to_u64()) } else { "Not known" }
+    v.col_ix(k, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: starmap_navigator.stars.ROW }, style: st }) { mut v =>
+        v.on_click(.Pick { star })
+        let planets = if o.planets == 0u32 { "no known planets" } else if o.planets == 1u32 { "1 known planet" } else { "${o.planets} known planets" }
+        v.describe_label("${o.name}, ${starmap_navigator.catalog.kind_name(o.kind)}, $far light years ${origin(s)}, ${if o.temperature.n.is_some() { "$heat kelvins" } else { "temperature not known" }}, $planets${if noted { ", with a note" } else { "" }}")
+        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        v.row("line", ui.Box { h: .Fixed { pt: starmap_navigator.stars.ROW - 1.0 }, align: .Center }) { mut v =>
+            cell(mut v, "far", far, 13.0, t.face.mono, FAR_WIDE, true, t.text)
+            cell(mut v, "name", o.name, 14.0, t.face.strong, w - FAR_WIDE - HEAT_WIDE - PLANETS_WIDE - (if noted { SHEET_WIDE } else { 0.0 }), false, t.text)
+            if noted { sheet_of_paper(mut v, t) }
+            cell(mut v, "heat", heat, if o.temperature.n.is_some() { 13.0 } else { 12.0 }, if o.temperature.n.is_some() { t.face.mono } else { t.face.plain }, HEAT_WIDE, true, if o.temperature.n.is_some() { t.text } else { t.quiet })
+            cell(mut v, "planets", if o.planets > 0u32 { "${o.planets}" } else { "" }, 13.0, t.face.mono, PLANETS_WIDE, true, t.text)
+        }
+        rule(mut v, "under", t.faint_line, true)
+    }
+    v.on_key(.Down, ui.Mods {}, .ListStep { row: std.num.min(row + 1, all - 1), tall })
+    v.on_key(.Up, ui.Mods {}, .ListStep { row: if row > 0 { row - 1 } else { 0 }, tall })
+    v.on_key(.PageDown, ui.Mods {}, .ListStep { row: std.num.min(row + page, all - 1), tall })
+    v.on_key(.PageUp, ui.Mods {}, .ListStep { row: if row > page { row - page } else { 0 }, tall })
+    v.on_key(.Home, ui.Mods {}, .ListStep { row: 0, tall })
+    v.on_key(.End, ui.Mods {}, .ListStep { row: all - 1, tall })
+}
+
+priv fn cell(mut v: ui.View<starmap_navigator.Msg>, key: str, text: str, size: f32, face: u8, w: f32, right: bool, ink: ui.Color) {
+    let st = v.style(ui.Style { font: aligned(size, face, if right { .Right } else { .Left }), color: .Some(ink), pad: ui.Insets.xy(8.0, 0.0) })
+    v.text_box(key, text, .Fixed { pt: w }, .Hug, st)
+}
+
+/// How far the list is scrolled. It can be dragged.
+priv fn bar(mut v: ui.View<starmap_navigator.Msg>, t: starmap_navigator.theme.Theme, at: f32, most: f32, tall: f32) {
+    if most <= 0.0 { v.rect("bar", ui.Box { w: .Fixed { pt: BAR }, h: .Fixed { pt: tall } }); return }
+    let long = std.f32.max(28.0, tall * tall / (most + tall))
+    v.stack("bar", ui.Box { w: .Fixed { pt: BAR }, h: .Fixed { pt: tall } }) { mut v =>
+        v.decorative()
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(4.0, at / most * (tall - long), 6.0, long), fill: t.outline, radius: 3.0 })
+    }
+    v.on_drag { e => if e.kind is .Cancel { .None } else { .Some(.ListTo { at: ui.clamp01((e.y - e.rect.y - long * 0.5) / (tall - long)) * most }) } }
+}
+
+/// Everything in the drawer above its rows.
+pub const DRAWER_HEAD: f32 = 46.0 + LIST_HEAD + 2.0
+
+/// The star list as a drawer, for themes that don't always show it.
+pub fn drawer(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, size: ui.Size, mut v: ui.View<starmap_navigator.Msg>) {
+    let sheet = v.style(ui.Style { bg: .Some(t.panel), border_w: 1.0, border: .Some(t.outline), radius: t.radius, clip_children: true, pad: ui.Insets.all(1.0) })
+    let w = size.w - 2.0
+    v.col("drawer", ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h }, style: sheet }) { mut v =>
+        v.row("top", ui.Box { h: .Fixed { pt: 45.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+            v.row("what", ui.Box { w: .Hug }) { mut v => heading(mut v, t, "Stars", 16.0, t.text) }
+            v.row("count", ui.Box { w: .Fill }) { mut v => words(mut v, "text", "${starmap_navigator.facts.grouped(s.list.rows.len())} on the map, ly ${origin(s)}", 13.0, t.face.plain, t.quiet) }
+            link(mut v, t, "close", "Close", .Stars)
+        }
+        list_head(s, t, w, mut v)
+        rule(mut v, "under-columns", t.line, true)
+        list(s, t, w, size.h - DRAWER_HEAD, mut v)
+    }
+    solid(mut v)
+}
+
+/// The settings: the themes with small pictures. They lie over everything else.
+pub fn settings(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, mut v: ui.View<starmap_navigator.Msg>) {
+    // `overlay` keeps the keyboard and VoiceOver inside.
+    let over = v.style(ui.Style { bg: .Some(t.ground.with_alpha(0.72)), overlay: true })
+    v.stack("settings", ui.Box { w: .Fill, h: .Fill, style: over }) { mut v =>
+        v.col("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => if s.about { about(s, t, mut v) } else { sheet(s, t, mut v) } }
+        ring(s, t, mut v)
+        // The keys of the window don't work behind a sheet.
+        v.key(.Escape, ui.Mods {}, .Settings { open: false })
+        starmap_navigator.keys_everywhere(mut v)
+    }
+    // A click beside the sheet closes it.
+    v.on_input_masked(ui.InputMask.pointer().with(.Wheel)) { move e => if e.kind is .Down { .. } { .Send(.Settings { open: false }) } else { .Take } }
+}
+
+priv fn sheet(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, mut v: ui.View<starmap_navigator.Msg>) {
+    let sheet = v.style(ui.Style { bg: .Some(t.panel), border_w: 1.0, border: .Some(t.outline), radius: t.radius, pad: ui.Insets.all(24.0) })
+    v.col("sheet", ui.Box { w: .Fixed { pt: IN_ROW.to_f32() * (CARD + 16.0) - 16.0 + 50.0 }, gap: 16.0, style: sheet }) { mut v =>
+        v.describe_dialog()
+        v.row("top", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.row("what", ui.Box { w: .Hug }) { mut v => heading(mut v, t, "Settings", 18.0, t.text) }
+            link(mut v, t, "close", "Close", .Settings { open: false })
+        }
+        words(mut v, "theme", low(t, "Theme"), 14.0, t.face.plain, t.quiet)
+        let all = starmap_navigator.theme.all()
+        for r in 0..(all.len() + IN_ROW - 1) / IN_ROW {
+            v.row("themes-$r", ui.Box { gap: 16.0 }) { mut v => for i in r * IN_ROW..std.num.min((r + 1) * IN_ROW, all.len()) { card(mut v, t, i, all[i], s.theme == all[i]) } }
+        }
+        switch(mut v, t, "shapes", "Each type has its own shape in ${starmap_navigator.theme.name(s.theme)}", s.shapes, .Shapes)
+        v.row("data", ui.Box { w: .Fill }) { mut v => link(mut v, t, "about", "About the data", .About) }
+    }
+    solid(mut v)
+}
+
+/// Around the control that has the keyboard. Two lines, so it stands out on every ground.
+pub fn ring(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, mut v: ui.View<starmap_navigator.Msg>) {
+    let .Some(r) = s.ring else { return }
+    let (w, h) = (v.width(), v.height())
+    v.stack("ring", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.decorative()
+        for i in 0..2u64 {
+            let out = if i == 0 { 4.0f32 } else { 2.0 }
+            let x = std.f32.max(3.0 - out, r.at.x - out)
+            let y = std.f32.max(3.0 - out, r.at.y - out)
+            let at = ui.Rect.new(x, y, std.f32.min(w - 3.0 + out, r.at.x + r.at.w + out) - x, std.f32.min(h - 3.0 + out, r.at.y + r.at.h + out) - y)
+            let _ = v.paint_rect(ui.PaintRect { at, fill: ui.Color.clear(), radius: if r.radius > 0.0 { std.f32.min(r.radius, at.h * 0.5) + out } else { 0.0 }, border_w: 2.0, border_color: if i == 0 { t.ground } else { t.text } })
+        }
+    }
+}
+
+const CARD: f32 = 180.0
+/// Themes beside each other.
+const IN_ROW: u64 = 3
+
+priv fn card(mut v: ui.View<starmap_navigator.Msg>, t: starmap_navigator.theme.Theme, i: u64, id: starmap_navigator.theme.Id, on: bool) {
+    let st = v.style(ui.Style { bg: .Some(t.panel), hover_bg: .Some(ui.Color.over_srgb(t.panel, t.text, 0.08)), pressed_bg: .Some(ui.Color.over_srgb(t.panel, t.text, 0.16)), border_w: if on { 2.0 } else { 1.0 }, border: .Some(if on { t.accent } else { t.outline }), radius: if t.round { 12.0 } else { 0.0 }, pad: ui.Insets.all(9.0) })
+    let name = starmap_navigator.theme.name(id)
+    v.col_ix(i, ui.Box { w: .Fixed { pt: CARD }, gap: 8.0, style: st }) { mut v =>
+        v.on_click(.Theme { id })
+        v.describe_label("$name, Command-${i + 1}")
+        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        small_picture(mut v, id)
+        two_ends(mut v, t, "name", name, "⌘${i + 1}", true)
+    }
+}
+
+/// A theme in its own colours, one ninth of its size.
+priv fn small_picture(mut v: ui.View<starmap_navigator.Msg>, id: starmap_navigator.theme.Id) {
+    let o = starmap_navigator.theme.of(id)
+    let (w, h): (f32, f32) = (160.0, 100.0)
+    v.stack("picture", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+        v.decorative()
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, w, h), fill: o.ground })
+        let out: Vec<ui.engine.TriInst> = []
+        let (x, y): (f32, f32) = match id {
+            .Bridge => {
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 81.0, w, 19.0), fill: o.panel })
+                for line in [ui.Rect.new(0.0, 6.0, w, 1.0), ui.Rect.new(30.0, 6.0, 1.0, 75.0), ui.Rect.new(125.0, 6.0, 1.0, 75.0), ui.Rect.new(0.0, 81.0, w, 1.0)] { let _ = v.paint_rect(ui.PaintRect { at: line, fill: o.outline }) }
+                for i in 0..7u64 {
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(4.0, 30.0 + i.to_f32() * 5.0, 20.0 - i.to_f32() * 2.0, 1.5), fill: o.tones[i] })
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(130.0, 24.0 + i.to_f32() * 6.0, 24.0, 1.5), fill: o.quiet.with_alpha(0.6) })
+                }
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(130.0, 12.0, 20.0, 4.0), fill: o.text })
+                starmap_navigator.sky.line(mut out, 52.0, 91.0, 150.0, 91.0, 1.0, o.route, 1.0)
+                for i in 0..4u64 { starmap_navigator.sky.spot(mut out, 52.0 + i.to_f32() * 32.0, 91.0, 2.5, o.route, 1.0, 0.95, 12) }
+                (78.0, 44.0)
+            }
+            .Dial => {
+                starmap_navigator.sky.arc(mut out, 80.0, 47.0, 43.0, 2.094, 7.330, 0.8, o.outline, 1.0, 60)
+                starmap_navigator.sky.arc(mut out, 80.0, 47.0, 43.0, 2.094, 3.4, 2.0, o.accent, 1.0, 20)
+                starmap_navigator.sky.spot(mut out, 80.0 + 43.0 * std.f32.cos(3.4), 47.0 + 43.0 * std.f32.sin(3.4), 3.0, o.accent, 1.0, 0.95, 14)
+                for i in 0..7u64 {
+                    starmap_navigator.sky.spot(mut out, 6.0, 20.0 + i.to_f32() * 5.0, 1.5, o.tones[i], 1.0, 0.95, 10)
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(10.0, 19.4 + i.to_f32() * 5.0, 14.0, 1.2), fill: o.quiet.with_alpha(0.6) })
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(130.0, 24.0 + i.to_f32() * 6.0, 22.0, 1.2), fill: o.quiet.with_alpha(0.6) })
+                }
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(130.0, 10.0, 24.0, 4.0), fill: o.text, radius: 2.0 })
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(4.0, 92.0, 28.0, 5.0), fill: o.panel, radius: 2.5, border_w: 0.6, border_color: o.outline })
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(92.0, 92.0, 64.0, 5.0), fill: o.panel, radius: 2.5, border_w: 0.6, border_color: o.outline })
+                (80.0, 47.0)
+            }
+            .Chart => {
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, w, 20.0), fill: o.accent })
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 20.0, 50.0, 80.0), fill: o.panel })
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(127.0, 20.0, 33.0, 80.0), fill: o.panel })
+                for i in 0..9u64 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(4.0, 44.0 + i.to_f32() * 6.0, 42.0, 1.0), fill: o.line }) }
+                for i in 0..7u64 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(131.0, 40.0 + i.to_f32() * 6.0, 25.0, 1.0), fill: o.line }) }
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(131.0, 25.0, 20.0, 5.0), fill: o.text })
+                let white = ui.Color.srgb(255, 255, 255, 1.0)
+                starmap_navigator.sky.line(mut out, 60.0, 9.0, 152.0, 9.0, 1.5, white, 1.0)
+                for i in 0..5u64 { starmap_navigator.sky.spot(mut out, 60.0 + i.to_f32() * 23.0, 9.0, 2.6, white, 1.0, 0.95, 12) }
+                (88.0, 58.0)
+            }
+            .Dark => { starmap_navigator.theme_dark.small(mut out, o); (80.0, 46.0) }
+            .Green => { starmap_navigator.theme_green.small_one(mut out, o); (74.0, 41.0) }
+            .Blood => { starmap_navigator.theme_blood.small(mut out, o); (78.0, 42.0) }
+        }
+        let away: [f32] = [-26.0, -8.0, -15.0, 11.0, -6.0, -16.0, 0.0, 0.0, 8.0, 15.0, 16.0, -11.0, 26.0, 7.0]
+        for i in 0..7u64 {
+            let (a, b) = (x + away[i * 2], y + away[i * 2 + 1])
+            if o.glow { starmap_navigator.sky.spot(mut out, a, b, 4.0, o.tones[i], 0.4, 0.0, 12) }
+            if o.shapes { starmap_navigator.sky.shape(mut out, i, a, b, 2.0, o.tones[i], 1.0) } else { starmap_navigator.sky.spot(mut out, a, b, 1.4, o.tones[i], 1.0, 0.95, 10) }
+        }
+        v.tris(out.view_of())
+    }
+}

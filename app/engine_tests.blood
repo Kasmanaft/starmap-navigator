@@ -1,0 +1,53 @@
+/// Expected values were worked out separately in Python.
+namespace starmap_navigator.engine
+
+priv fn near(a: f64, b: f64) -> bool { std.f64.abs(a - b) < 0.006 }
+priv fn fits(t: Trip, outside: f64, on_board: f64) -> bool { near(t.outside, outside) && near(t.on_board, on_board) }
+
+test "steady speed" {
+    assert fits(trip(Drive { speed: 0.2 }, 4.246), 21.23, 20.80)
+    assert fits(trip(Drive { speed: 0.9 }, 4.246), 4.72, 2.06)
+    assert fits(trip(Drive { speed: 0.5 }, 40.662), 81.32, 70.43)
+    assert fits(trip(Drive { speed: 0.99 }, 40.662), 41.07, 5.79)
+    assert fits(trip(Drive { speed: 1.0 }, 40.662), 40.662, 0.0)
+}
+
+test "with speeding up and slowing down" {
+    assert fits(trip(Drive { speed: 0.9, push: 1.0 }, 12.497), 15.10, 7.69)
+    assert fits(trip(Drive { speed: 0.2, push: 0.01 }, 40.662), 222.88, 218.91)
+}
+
+test "a short flight never reaches the cruising speed" {
+    let t = trip(Drive { speed: 0.99, push: 1.0 }, 4.246)
+    assert fits(t, 5.87, 3.54) && std.f64.abs(t.top_speed - 0.94965) < 0.0001
+}
+
+priv fn whole(d: Drive, hops: [f64], pause: f64) -> Trip { let all = arrivals(d, hops, pause); all[all.len() - 1] }
+
+test "a route adds up its hops and stops" {
+    let hops: [f64] = [19.9543, 11.3907, 17.5448]
+    assert fits(whole(Drive { speed: 0.2 }, hops, 0.0), 244.45, 239.51)
+    assert fits(whole(Drive { speed: 0.9, push: 1.0 }, hops, 0.0), 57.97, 28.59)
+    // Five years at each of the two stars on the way, but not at the start and the end.
+    assert fits(whole(Drive { speed: 0.2 }, hops, 5.0), 254.45, 249.51)
+    let all = arrivals(Drive { speed: 0.2 }, hops, 5.0)
+    assert all.len() == 3 && near(all[0].outside, 99.77) && near(all[1].outside, 161.72)
+    assert arrivals(Drive {}, [], 5.0).len() == 0
+}
+
+test "where a ship is on its way: never backwards, half of it after half the time, and there at the end" {
+    for d in [Drive { speed: 0.2 }, Drive { speed: 0.9, push: 1.0 }, Drive { speed: 0.99, push: 0.05 }, Drive { speed: 1.0 }] {
+        for ly in [0.3f64, 4.246, 40.0] {
+            let time = trip(d, ly).outside
+            let last: f64 = 0.0
+            for i in 0..=40u64 {
+                let at = passed(d, ly, time * i.to_f64() / 40.0)
+                assert at >= last && at <= ly
+                // Never faster than the top speed.
+                assert at - last <= time / 40.0 * trip(d, ly).top_speed + 0.000001
+                last = at
+            }
+            assert last == ly && std.f64.abs(passed(d, ly, time * 0.5) - ly * 0.5) < 0.000001
+        }
+    }
+}

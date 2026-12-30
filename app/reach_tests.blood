@@ -1,0 +1,90 @@
+/// The table of section 6.7 in the specification, with the real data.
+namespace starmap_navigator.reach
+
+priv fn named(s: starmap_navigator.App, name: str) -> u64 { starmap_navigator.catalog.index_of(s.catalog.stars, name) ?? 0 }
+
+priv fn check(s: starmap_navigator.App, near: [Near], names: [str], ly: [f32]) {
+    for i in 0..names.len() {
+        assert s.catalog.stars[near[i].star].name == names[i]
+        assert std.f32.abs(near[i].ly - ly[i]) < 0.006
+    }
+}
+
+test "the nearest neighbours of the Sun and of Teegarden's Star" {
+    provide { std.sys.Host } {
+        let s = starmap_navigator.start(starmap_navigator.samples.catalog())
+        let sun = neighbours(s, s.sun, false)
+        assert sun.len() == 10
+        // A and B are at 4.3946 and 4.3953 light years.
+        check(s, sun, ["Proxima Centauri", "Alpha Centauri A", "Alpha Centauri B", "Barnard's Star", "Luhman 16"], [4.25, 4.40, 4.40, 5.96, 6.58])
+        let tee = neighbours(s, named(s, "Teegarden's Star"), false)
+        check(s, tee, ["GJ 83.1", "Epsilon Eridani", "2MASS J02540788+0223563", "Van Maanen's Star", "Tau Ceti"], [3.76, 5.91, 6.35, 7.57, 7.75])
+    }
+}
+
+test "companions come first, and the filters can be followed" {
+    provide { std.sys.Host } {
+        let s = starmap_navigator.start(starmap_navigator.samples.catalog())
+        let proxima = named(s, "Proxima Centauri")
+        let near = neighbours(s, proxima, false)
+        assert near[0].same_system && near[1].same_system && !near[2].same_system && companions(s, proxima).len() == 2
+        assert companions(s, s.sun).len() == 0
+        s.filter = s.filter.only(4)
+        let white = neighbours(s, proxima, true)
+        assert white.len() == 10
+        for i in 0..white.len() { assert s.catalog.stars[white[i].star].kind == .WhiteDwarf }
+    }
+}
+
+/// The table of section 7.2, from the Sun.
+priv fn reaches(s: starmap_navigator.App, stop: [bool], limit: f32, first: [u64], reached: u64, most: u64) -> bool {
+    let at: Vec<math.Vec3> = [m.at for m in s.marks]
+    let r = spread(at, stop, s.sun, limit)
+    for i in 0..first.len() { if r.fresh[i] != first[i] { return false } }
+    r.reached == reached && r.fresh.len() == most
+}
+
+test "how far one gets from the Sun" {
+    provide { std.sys.Host } {
+        let s = starmap_navigator.start(starmap_navigator.samples.catalog())
+        let any: Vec<bool> = Vec.filled(s.marks.len(), true)
+        let brown: Vec<bool> = [m.group == 5 for m in s.marks]
+        let worlds: Vec<bool> = [m.planets for m in s.marks]
+        assert reaches(s, any, 8.0, [7, 12, 19, 58, 51], 9363, 31)
+        assert reaches(s, any, 7.0, [5, 3, 10, 9, 11], 4833, 104)
+        assert reaches(s, any, 6.0, [], 6, 2)
+        assert reaches(s, brown, 20.0, [20, 70, 128, 156, 166], 750, 12)
+        assert reaches(s, worlds, 20.0, [29, 33, 30, 42, 38], 235, 12)
+        let at: Vec<math.Vec3> = [m.at for m in s.marks]
+        assert spread(at, any, s.sun, 8.0).allowed == 10010
+    }
+}
+
+test "bands of hops: all of them, none twice" {
+    let fresh: Vec<u64> = [n for n in 1..32u64]
+    let all = bands(fresh, 5)
+    assert all.len() == 5 && all[0] == Band { first: 1, last: 6, stars: 21 } && all[4].last == 31
+    let sum: u64 = 0
+    for i in 0..5u64 {
+        sum += all[i].stars
+        if i > 0 { assert all[i].first == all[i - 1].last + 1 }
+    }
+    assert sum == 496
+    // With few hops, each has its own.
+    assert bands([7, 12], 5) == [Band { first: 1, last: 1, stars: 7 }, Band { first: 2, last: 2, stars: 12 }]
+    assert bands([], 5).is_empty()
+}
+
+test "orange dwarfs as stops: a gap of 14.5 light years on the way to TRAPPIST-1" {
+    provide { std.sys.Host } {
+        let c = starmap_navigator.samples.catalog()
+        let at = [x.at for x in c.stars]
+        let stop = [x.kind == .Orange for x in c.stars]
+        let goal = starmap_navigator.catalog.index_of(c.stars, "TRAPPIST-1") ?? 0
+        let sun = starmap_navigator.catalog.index_of(c.stars, "Sun") ?? 0
+        assert std.f32.abs(starmap_navigator.route.smallest_limit(at, stop, sun, goal) - 14.45) < 0.01
+        // The Python check says 841 and 1,094 with the goal among them, at 15 and 20 light years.
+        assert spread(at, stop, sun, 15.0).reached == 840 && spread(at, stop, sun, 20.0).reached == 1093
+        assert spread(at, stop, sun, 10.0).reached == 6
+    }
+}

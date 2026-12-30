@@ -1,0 +1,135 @@
+/// Decides which stars get a name on the map, and where the name goes. No window needed.
+namespace starmap_navigator.labels
+
+/// How wide each letter is in a font, for 1 point of size.
+pub struct Widths { pub plain: Vec<f32>, pub medium: Vec<f32>, pub strong: Vec<f32>, pub mono: Vec<f32>, pub title: Vec<f32> }
+
+/// Good enough until the real fonts are measured, and for tests.
+pub fn guess() -> Widths {
+    Widths { plain: Vec.filled(128, 0.58), medium: Vec.filled(128, 0.58), strong: Vec.filled(128, 0.60), mono: Vec.filled(128, 0.60), title: Vec.filled(128, 0.70) }
+}
+
+pub fn width(letters: [f32], text: str, size: f32) -> f32 {
+    let sum: f32 = 0.0
+    for i in 0..text.len() {
+        let b = text.byte(i).to_u64()
+        sum += letters[if b < 128 { b } else { 109 }]
+    }
+    sum * size
+}
+
+/// A star that would like a name. The most important ones come first. `tall` is the height of the name with a little air,
+/// and `far` how far beside the star it begins.
+@derive(Copy)
+pub struct Wish { pub star: u64, pub x: f32, pub y: f32, pub w: f32, pub always: bool, pub tall: f32 = 17.0, pub far: f32 = 12.0 }
+
+/// A name that has its place. `slot` says on which side of the star it is.
+@derive(Copy)
+pub struct Label { pub star: u64, pub slot: u64, pub always: bool, pub at: ui.Rect }
+
+/// Air at both sides of a name.
+const AIR: f32 = 3.0
+/// Every name tries these sides first: right, left, below, above.
+const SIDES: u64 = 4
+/// Names that must be shown try these too, and then places farther and farther away.
+const MORE_SIDES: u64 = 10
+const FAR_PLACES: u64 = 64
+
+priv fn spot(q: Wish, slot: u64) -> ui.Rect {
+    let (x, y): (f32, f32) = match slot {
+        0 => (q.x + q.far, q.y - 6.0)
+        1 => (q.x - q.w - q.far, q.y - 6.0)
+        2 => (q.x + q.far - 2.0, q.y + q.tall - 3.0)
+        3 => (q.x - q.w * 0.5, q.y - q.far - 8.0)
+        4 => (q.x - q.w * 0.5, q.y + q.far + 18.0)
+        5 => (q.x + 24.0, q.y + 24.0)
+        6 => (q.x - q.w - 24.0, q.y + 24.0)
+        7 => (q.x + 24.0, q.y - 22.0)
+        8 => (q.x - q.w - 24.0, q.y - 22.0)
+        9 => (q.x - q.w * 0.5, q.y - 34.0)
+        _ => {
+            let k = slot - MORE_SIDES
+            let turn = (k % 8).to_f32() * 0.7853982
+            let away = 44.0 + (k / 8).to_f32() * 20.0
+            let dx = std.f32.cos(turn) * away
+            let side = if dx > 4.0 { 0.0 } else if dx < -4.0 { q.w } else { q.w * 0.5 }
+            (q.x + dx - side, q.y + std.f32.sin(turn) * away)
+        }
+    }
+    ui.Rect.new(x - AIR, y - 2.5 - q.tall * 0.5, q.w + AIR * 2.0, q.tall)
+}
+
+pub fn touch(a: ui.Rect, b: ui.Rect) -> bool {
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+}
+
+priv fn free(r: ui.Rect, taken: [ui.Rect], area: ui.Rect) -> bool {
+    if r.x < area.x + 4.0 || r.x + r.w > area.x + area.w - 4.0 || r.y < area.y + 4.0 || r.y + r.h > area.y + area.h - 4.0 { return false }
+    for i in 0..taken.len() { if touch(r, taken[i]) { return false } }
+    true
+}
+
+/// Places the names one by one. Names never overlap each other or `taken`, and never leave `area`.
+/// `last` are the names of the frame before: a name stays on its side as long as it fits, so nothing flickers.
+pub fn place(wishes: [Wish], last: [Label], taken: [ui.Rect], area: ui.Rect, most: u64) -> Vec<Label> {
+    let boxes: Vec<ui.Rect> = taken.to_vec()
+    let out: Vec<Label> = []
+    for i in 0..wishes.len() {
+        let q = wishes[i]
+        if out.len() >= most && !q.always { continue }
+        let slots = if q.always { MORE_SIDES + FAR_PLACES } else { SIDES }
+        let hit: Option<u64> = .None
+        for k in 0..last.len() {
+            if last[k].star == q.star && last[k].slot < slots && free(spot(q, last[k].slot), boxes, area) { hit = .Some(last[k].slot) }
+        }
+        if hit.is_none() {
+            for k in 0..slots { if free(spot(q, k), boxes, area) { hit = .Some(k); break } }
+        }
+        if hit is .Some(slot) {
+            let at = spot(q, slot)
+            boxes.push(at)
+            out.push(Label { star: q.star, slot, always: q.always, at })
+        }
+    }
+    out
+}
+
+/// The largest size at which the longest word still fits into `room`.
+pub fn fitting(letters: [f32], text: str, room: f32, most: f32, least: f32) -> f32 {
+    let widest: f32 = 0.0
+    let words = std.text.split_whitespace(text)
+    for i in 0..words.len() { widest = std.f32.max(widest, width(letters, words[i], 1.0)) }
+    if widest * most <= room { most } else { std.f32.max(least, std.f32.floor(room / widest)) }
+}
+
+/// A list of names, cut after some lines. Says how many names are left out.
+pub fn folded(letters: [f32], names: str, size: f32, room: f32, lines: u64) -> (str, u64) {
+    let all = std.text.split(names, ";")
+    let out = ""
+    let line: u64 = 1
+    let x: f32 = 0.0
+    for i in 0..all.len() {
+        let one = std.text.trim(all[i])
+        let text = if i + 1 < all.len() { "$one, " } else { one.clone() }
+        // A line can also break inside a name, which this counts as a little too long. That is on the safe side.
+        let w = width(letters, text, size)
+        if x + w > room && x > 0.0 { line += 1; x = 0.0 }
+        if line > lines { return (std.text.trim(out), all.len() - i) }
+        out.push(text)
+        x += w
+    }
+    (out, 0)
+}
+
+/// A name on one line, or on two when it is too long. It breaks at a space.
+pub fn halves(letters: [f32], name: str, size: f32, room: f32) -> (str, str) {
+    if width(letters, name, size) <= room { return (name.clone(), "") }
+    let at = name.len()
+    for i in 1..name.len() {
+        if name.byte(i) != 32u8 { continue }
+        if at < name.len() && width(letters, name[0..i], size) > room { break }
+        at = i
+    }
+    if at == name.len() { return (name.clone(), "") }
+    (name[0..at].clone(), name[at + 1..name.len()].clone())
+}

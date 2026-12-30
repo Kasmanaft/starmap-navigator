@@ -1,0 +1,288 @@
+/// The notes of the selected star, the scratchpad and the list of all notes. Then the menu of saved views.
+namespace starmap_navigator.panels
+
+/// A small sheet of paper, for stars with a note. In a line that is aligned by its letters, it needs `on_line`.
+const SHEET_WIDE: f32 = 9.0
+
+priv fn sheet_of_paper(mut v: ui.View<starmap_navigator.Msg>, t: starmap_navigator.theme.Theme, on_line: bool = false) {
+    // `ui` puts the upper edge of a box without text on the line, so the sheet is drawn above it.
+    let y: f32 = if on_line { -11.0 } else { 0.0 }
+    v.stack("note", ui.Box { w: .Fixed { pt: SHEET_WIDE }, h: .Fixed { pt: if on_line { 1.0 } else { 11.0 } } }) { mut v =>
+        v.decorative()
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y, SHEET_WIDE, 11.0), fill: ui.Color.clear(), radius: 1.0, border_w: 1.0, border_color: t.accent })
+        for i in 0..2u64 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(2.5, y + 3.5 + i.to_f32() * 3.0, SHEET_WIDE - 5.0, 1.0), fill: t.accent }) }
+    }
+}
+
+/// `room` is how wide the panel is inside, and `side` the air beside it. In a `low` place, it says itself whose note it is.
+pub fn notes(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, room: f32, side: f32, mut v: ui.View<starmap_navigator.Msg>, low: bool = false) {
+    let page = s.book.page
+    v.col("notes", ui.Box { w: .Fill, h: .Fill, gap: if low { 7.0 } else { 10.0 }, pad: ui.Insets { left: side, top: if low { 8.0 } else { 12.0 }, right: side, bottom: 0.0 } }) { mut v =>
+        // Round ones would only touch each other.
+        let air: f32 = if t.round { 4.0 } else { 0.0 }
+        let wide = (room - air * 2.0) / 3.0
+        v.row("pages", ui.Box { gap: air }) { mut v =>
+            part(mut v, t, "star", if page == .Lost { "One note" } else { "This star" }, page == .Star || page == .Lost, .Page { page: .Star }, wide)
+            part(mut v, t, "pad", "Scratchpad", page == .Pad, .Page { page: .Pad }, wide)
+            part(mut v, t, "all", "All notes", page == .All, .Page { page: .All }, wide)
+        }
+        if page == .All { all_notes(s, t, room, mut v) } else { one_note(s, t, room, low && page == .Star, mut v) }
+    }
+}
+
+/// The surface, the outline and the words of something small that can be on.
+priv fn small(t: starmap_navigator.theme.Theme, on: bool) -> Coat {
+    match t.look {
+        .Stamp => if on { Coat { base: t.lit, line: t.lit, ink: t.on_lit } } else { Coat { base: t.panel, line: t.panel, ink: t.text } }
+        .Tube => if on { Coat { base: t.accent, line: t.accent, ink: t.on_accent } } else { Coat { base: t.base, line: t.outline, ink: t.text } }
+        // The parchment isn't the same everywhere, so it must shine through.
+        .Paper => if on { Coat { base: t.accent, line: t.accent, ink: t.on_accent } } else { Coat { base: ui.Color.clear(), line: t.outline, ink: t.text } }
+        _ => if on { Coat { base: ui.Color.over_srgb(t.base, t.accent, 0.20), line: t.accent, ink: t.accent } } else { Coat { base: t.base, line: t.outline, ink: t.text } }
+    }
+}
+
+/// The surface under the pointer.
+priv fn touched(t: starmap_navigator.theme.Theme, base: ui.Color, by: f32) -> ui.Color { if base.a == 0.0 { t.text.with_alpha(by) } else { ui.Color.over_srgb(base, t.text, by) } }
+
+/// One of a few buttons that hang together, of which one is on.
+priv fn part(mut v: ui.View<starmap_navigator.Msg>, t: starmap_navigator.theme.Theme, key: str, label: str, on: bool, move msg: starmap_navigator.Msg, wide: f32) {
+    if t.look == .Stamp {
+        starmap_navigator.theme_blood.plate(mut v, t, key, label, .Fixed { pt: wide }, wide, 28.0, 13.0, on, move msg)
+        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        return
+    }
+    let c = small(t, on)
+    let ink = if !on { t.quiet } else if t.look == .Plain { t.text } else { c.ink }
+    let st = v.style(ui.Style {
+        bg: .Some(c.base), hover_bg: .Some(touched(t, c.base, 0.08)), pressed_bg: .Some(touched(t, c.base, 0.16))
+        border_w: 1.0, border: .Some(c.line), radius: t.corner(28.0), color: .Some(ink)
+        font: sized(13.0, if on { t.face.strong } else { t.face.plain }), pad: ui.Insets.xy(2.0, over(28.0, 13.0, t.face.plain, 5.0)), text_align: .Some(.Center)
+    })
+    v.button_box(key, caps(t, label), .Fixed { pt: wide }, .Fixed { pt: 28.0 }, st, move msg)
+    v.describe_label(label)
+    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+}
+
+priv fn one_note(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, room: f32, named: bool, mut v: ui.View<starmap_navigator.Msg>) {
+    let whose = starmap_navigator.notes.wanted(s) ?? ""
+    let title = starmap_navigator.notes.title(s, whose)
+    v.col("page", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+        if named { v.row("whose", ui.Box { w: .Fill }) { mut v => words(mut v, "text", s.catalog.stars[s.selected].name, 15.0, t.face.strong, t.text); v.describe_heading() } }
+        if s.book.page == .Lost { words(mut v, "lost", low(t, "$title is missing from the data now"), 13.0, t.face.plain, t.route) }
+        if s.book.linking { address(s, t, room, mut v) } else { tools(s, t, room, mut v) }
+        let on = s.book.format & starmap_navigator.notes.KEYBOARD != 0u32
+        let paper = v.style(ui.Style { bg: .Some(if t.look == .Paper { ui.Color.clear() } else { t.base }), border_w: 1.0, border: .Some(if on { t.accent } else { t.outline }), radius: if t.round { 12.0 } else { 0.0 }, pad: ui.Insets.xy(8.0, 2.0) })
+        v.stack("note", ui.Box { w: .Fill, h: .Fill, style: paper }) { mut v =>
+            v.on_click(.WriteNote)
+            v.describe_label("${if whose.is_empty() { "Scratchpad" } else { "Note about $title" }}. Press Return to write.")
+            v.surface("text", starmap_navigator.EDITOR, .Fill, .Fill)
+        }
+        v.row("foot", ui.Box { h: .Fixed { pt: 30.0 }, align: .Start }) { mut v =>
+            let changed = if starmap_navigator.notes.note_of(s.book, whose) is .Some(i) { starmap_navigator.notes.when(s.book.all[i].at, s.wall, s.zone) } else { "" }
+            words(mut v, "text", low(t, if !s.book.trouble.is_empty() { s.book.trouble } else if changed.is_empty() { "Saves by itself" } else { "Saved, changed $changed" }), 13.0, t.face.plain, if s.book.trouble.is_empty() { t.quiet } else { t.route })
+        }
+    }
+}
+
+/// The field for the address of a link.
+priv fn address(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, room: f32, mut v: ui.View<starmap_navigator.Msg>) {
+    let old = s.book.format & starmap_navigator.notes.LINK != 0u32
+    let button: f32 = 74.0
+    v.row("link", ui.Box { gap: 6.0 }) { mut v =>
+        entry(mut v, t, "address", low(t, "Web address"), s.book.address, room - button - 6.0, 36.0) { move text => .TypeLink { text } }
+        v.describe_label("Web address for the selected words")
+        v.on_key(.Enter, ui.Mods {}, .SetLink)
+        v.on_key(.Escape, ui.Mods {}, .Linking { open: false })
+        act(mut v, t, "set", if s.book.address.is_empty() && old { "Remove" } else { "Link" }, t.accent, t.on_accent, true, .SetLink, button)
+    }
+}
+
+/// A field for a line of text.
+priv fn entry(mut v: ui.View<starmap_navigator.Msg>, t: starmap_navigator.theme.Theme, key: str, hint: str, value: str, w: f32, tall: f32, send: (move str) -> starmap_navigator.Msg) {
+    let font = sized(14.0, t.face.plain)
+    let st = v.style(ui.Style { bg: .Some(if t.look == .Brass { starmap_navigator.theme_dark.FIELD } else { t.base }), border_w: 1.0, border: .Some(t.accent), radius: t.corner(tall), pad: ui.Insets.xy(8.0, over(tall, 14.0, t.face.plain, (tall - 20.0) * 0.5)), font, color: .Some(if value.is_empty() { t.quiet } else { t.text }), caret_ink: .Some(t.accent) })
+    v.field(key, hint, value, ui.FieldSpec { w: .Fixed { pt: w }, h: .Fixed { pt: tall }, font: .Some(font), style: st }, send)
+}
+
+const TOOL: f32 = 30.0
+
+/// The buttons for formats.
+priv fn tools(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, room: f32, mut v: ui.View<starmap_navigator.Msg>) {
+    let f = s.book.format
+    let kind = starmap_navigator.notes.kind(f)
+    let heading = kind >= starmap_navigator.notes.BIG && kind <= starmap_navigator.notes.SMALL
+    let w = (room - 7.0 * 4.0) / 8.0
+    v.row("tools", ui.Box { gap: 4.0 }) { mut v =>
+        tool(mut v, t, "heading", if heading { "Heading, size $kind of 3" } else { "Heading" }, heading, w, .Format { what: starmap_navigator.notes.next_heading(f) })
+        tool(mut v, t, "bold", "Bold, Command-B", f & starmap_navigator.notes.BOLD != 0u32, w, .Format { what: starmap_navigator.notes.BOLD })
+        tool(mut v, t, "italic", "Italic, Command-I", f & starmap_navigator.notes.ITALIC != 0u32, w, .Format { what: starmap_navigator.notes.ITALIC })
+        tool(mut v, t, "quote", "Quote", kind == starmap_navigator.notes.QUOTE, w, .Format { what: starmap_navigator.notes.QUOTE })
+        tool(mut v, t, "bullets", "List", kind == starmap_navigator.notes.BULLET, w, .Format { what: starmap_navigator.notes.BULLET })
+        tool(mut v, t, "numbers", "Numbered list", kind == starmap_navigator.notes.NUMBER, w, .Format { what: starmap_navigator.notes.NUMBER })
+        tool(mut v, t, "boxes", "Checkbox", kind >= starmap_navigator.notes.TODO, w, .Format { what: starmap_navigator.notes.TODO })
+        tool(mut v, t, "link", "Link, Command-K", f & starmap_navigator.notes.LINK != 0u32, w, .Linking { open: true })
+    }
+}
+
+priv fn tool(mut v: ui.View<starmap_navigator.Msg>, t: starmap_navigator.theme.Theme, key: str, label: str, on: bool, w: f32, move msg: starmap_navigator.Msg) {
+    let c = small(t, on)
+    let ink = c.ink
+    let st = v.style(ui.Style { bg: .Some(c.base), hover_bg: .Some(touched(t, c.base, 0.08)), pressed_bg: .Some(touched(t, c.base, 0.16)), border_w: 1.0, border: .Some(c.line), radius: if t.round { 8.0 } else { 0.0 } })
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: TOOL }, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe_label(label)
+        v.describe_switch(on)
+        let (x, y) = (w * 0.5, TOOL * 0.5)
+        let letter = match key { "heading" => "H", "bold" => "B", _ => "" }
+        if !letter.is_empty() {
+            // The line comes first: what is painted after a box inside is lost.
+            if key == "heading" { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - 6.0, y + 9.0, 12.0, 1.5), fill: ink }) }
+            v.row("letter", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.decorative()
+                v.row("in", ui.Box { w: .Hug }) { mut v => words(mut v, "text", letter, 15.0, t.face.strong, ink) }
+            }
+            return
+        }
+        match key {
+            "quote" => {
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - 8.0, y - 7.0, 2.5, 14.0), fill: ink })
+                for i in 0..3u64 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - 2.5, y - 5.75 + i.to_f32() * 5.0, if i == 2 { 6.0 } else { 10.0 }, 1.5), fill: ink }) }
+            }
+            "italic" => {
+                let out: Vec<ui.engine.TriInst> = []
+                starmap_navigator.sky.line(mut out, x + 1.6, y - 5.5, x - 1.6, y + 5.5, 1.6, ink, 1.0)
+                v.tris(out.view_of())
+                for i in 0..2u64 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - 1.8 - i.to_f32() * 3.2, y - 6.25 + i.to_f32() * 11.0, 7.0, 1.5), fill: ink }) }
+            }
+            "link" => {
+                for i in 0..2u64 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - 9.0 + i.to_f32() * 8.0, y - 4.0, 10.0, 8.0), fill: ui.Color.clear(), radius: 4.0, border_w: 1.5, border_color: ink }) }
+            }
+            "boxes" => {
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - 6.5, y - 6.5, 13.0, 13.0), fill: ui.Color.clear(), border_w: 1.5, border_color: ink })
+                let out: Vec<ui.engine.TriInst> = []
+                starmap_navigator.sky.line(mut out, x - 3.5, y + 0.2, x - 1.0, y + 2.8, 1.6, ink, 1.0)
+                starmap_navigator.sky.line(mut out, x - 1.0, y + 2.8, x + 3.6, y - 3.2, 1.6, ink, 1.0)
+                v.tris(out.view_of())
+            }
+            _ => for i in 0..3u64 {
+                let line = y - 5.75 + i.to_f32() * 5.0
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - 1.0, line, 9.0, 1.5), fill: ink })
+                // The numbers are only hinted at: 1, 2 and 3 would be too small to read.
+                if key == "bullets" { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - 7.5, line - 0.75, 3.0, 3.0), fill: ink, radius: 1.5 }) }
+                else { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - 5.0 - i.to_f32() * 1.75, line, 1.5 + i.to_f32() * 1.75, 1.5), fill: ink }) }
+            }
+        }
+    }
+}
+
+/// The newest first.
+priv fn all_notes(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, room: f32, mut v: ui.View<starmap_navigator.Msg>) {
+    if s.book.all.is_empty() {
+        let air = v.style(ui.Style { font: sized(14.0, t.face.plain), color: .Some(t.quiet) })
+        v.col("none", ui.Box { gap: 4.0, style: air }) { mut v =>
+            words(mut v, "first", low(t, "No notes yet."), 14.0, t.face.plain, t.text)
+            words(mut v, "second", low(t, "Select a star and press N."), 14.0, t.face.plain, t.quiet)
+        }
+        return
+    }
+    let order = starmap_navigator.notes.newest(s.book)
+    let list = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 16.0 } })
+    v.scroll("list", ui.Box { w: .Fixed { pt: room }, h: .Fill, style: list }) { mut v =>
+        let row = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(t.text.with_alpha(0.06)), pressed_bg: .Some(t.text.with_alpha(0.12)), pad: ui.Insets.xy(4.0, 8.0) })
+        for i in 0..order.len() {
+            let n = s.book.all[order[i]]
+            v.col_ix(i, ui.Box { gap: 2.0, style: row }) { mut v =>
+                v.on_click(.OpenNote { star: n.star.clone() })
+                v.row("first", ui.Box { gap: 12.0, align: .Baseline }) { mut v =>
+                    let st = v.style(ui.Style { font: sized(14.0, t.face.strong), color: .Some(t.text) })
+                    v.text_box("name", n.name, .Fill, .Hug, st)
+                    v.row("when", ui.Box { w: .Hug }) { mut v => words(mut v, "text", low(t, starmap_navigator.notes.when(n.at, s.wall, s.zone)), 13.0, t.face.plain, t.quiet) }
+                }
+                let st = v.style(ui.Style { font: sized(13.0, t.face.plain), color: .Some(t.quiet) })
+                v.text_box("begin", starmap_navigator.notes.first_line(n.text), .Fill, .Fixed { pt: if t.look == .Paper { 24.0 } else { 19.0 } }, st)
+            }
+            rule(mut v, "under-$i", t.faint_line, true)
+        }
+    }
+}
+
+const SHELF: f32 = 340.0
+
+/// The menu in the upper right corner of a map of this size.
+pub fn shelf_on_map(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, map: ui.Size, mut v: ui.View<starmap_navigator.Msg>) {
+    if s.shelf.open { v.row("shelf-place", ui.Box { w: .Fill, h: .Hug, justify: .End, pad: ui.Insets.all(8.0) }) { mut v => shelf(s, t, std.f32.min(SHELF, map.w - 16.0), map.h - 16.0, mut v) } }
+}
+
+/// Opens the menu of saved views. Chart has only words for it, like for everything else in its strip.
+pub fn shelf_button(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, mut v: ui.View<starmap_navigator.Msg>) {
+    if t.metro { travel_link(mut v, t, "views", "Views", .Shelf { open: !s.shelf.open }) } else { button(mut v, t, "views", "Views", .Hug, s.shelf.open, .Shelf { open: !s.shelf.open }) }
+    v.describe_label("Saved views")
+    v.describe_switch(s.shelf.open)
+}
+
+const SHELF_ROW: f32 = 61.0
+
+/// The saved views: save, open, rename, replace, delete. `tall` is the most that it may take.
+pub fn shelf(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, w: f32, tall: f32, mut v: ui.View<starmap_navigator.Msg>) {
+    let b = s.shelf
+    let sheet = v.style(ui.Style { bg: .Some(t.panel), border_w: 1.0, border: .Some(t.outline), radius: t.radius, pad: ui.Insets.all(1.0), clip_children: true })
+    v.col("shelf", ui.Box { w: .Fixed { pt: w }, style: sheet }) { mut v =>
+        v.col("top", ui.Box { gap: 10.0, pad: ui.Insets { left: 16.0, top: 12.0, right: 16.0, bottom: 14.0 } }) { mut v =>
+            v.row("title", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+                v.row("what", ui.Box { w: .Hug }) { mut v => heading(mut v, t, "Saved views", 16.0, t.text) }
+                link(mut v, t, "close", "Close", .Shelf { open: false })
+            }
+            button(mut v, t, "save", "Save this view", .Fill, true, .SaveView, w - 34.0)
+        }
+        let said = if !b.trouble.is_empty() { b.trouble.clone() } else { b.missing.clone() }
+        if !said.is_empty() {
+            rule(mut v, "over-said", t.line, true)
+            v.col("said", ui.Box { pad: ui.Insets.xy(16.0, 10.0) }) { mut v => words(mut v, "text", low(t, said), 14.0, t.face.plain, t.route) }
+        }
+        if b.before is .Some(was) {
+            rule(mut v, "over-undo", t.line, true)
+            v.row("undo", ui.Box { align: .Center, gap: 12.0, pad: ui.Insets.xy(16.0, 8.0) }) { mut v =>
+                let st = v.style(ui.Style { font: sized(14.0, t.face.plain), color: .Some(t.text) })
+                v.text_box("what", low(t, was.what), .Fill, .Hug, st)
+                link(mut v, t, "back", "Undo", .UndoViews)
+            }
+        }
+        rule(mut v, "over-rows", t.line, true)
+        if b.all.is_empty() {
+            v.row("none", ui.Box { pad: ui.Insets.xy(16.0, 12.0) }) { mut v => words(mut v, "text", low(t, "Nothing saved yet."), 14.0, t.face.plain, t.quiet) }
+            return
+        }
+        v.scroll("rows", ui.Box { w: .Fill, h: .Fixed { pt: std.f32.min(b.all.len().to_f32() * SHELF_ROW, std.f32.max(SHELF_ROW * 2.0, tall - 190.0)) } }) { mut v =>
+            for i in 0..b.all.len() { saved(mut v, s, t, i, w - 2.0) }
+        }
+    }
+    solid(mut v)
+}
+
+/// One saved view. A click opens it.
+priv fn saved(mut v: ui.View<starmap_navigator.Msg>, s: starmap_navigator.App, t: starmap_navigator.theme.Theme, i: u64, w: f32) {
+    let one = s.shelf.all[i]
+    let row = v.style(ui.Style { bg: .Some(t.panel), pad: ui.Insets.xy(12.0, 0.0) })
+    v.col_ix(i, ui.Box { h: .Fixed { pt: SHELF_ROW }, style: row }) { mut v =>
+        if s.shelf.naming == .Some(i) {
+            v.rect("air", ui.Box { h: .Fixed { pt: 14.0 } })
+            entry(mut v, t, "name", one.name, s.shelf.typed, w - 24.0, 32.0) { move text => .TypeName { text } }
+            v.describe_label("Name of the view")
+            v.on_key(.Enter, ui.Mods {}, .Named { keep: true })
+            v.on_key(.Escape, ui.Mods {}, .Named { keep: false })
+            v.rect("rest", ui.Box { h: .Fill })
+        } else {
+            let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(t.text.with_alpha(0.08)), pressed_bg: .Some(t.text.with_alpha(0.16)), font: sized(14.0, t.face.strong), color: .Some(t.text), pad: ui.Insets { left: 4.0, top: over(32.0, 14.0, t.face.strong, 8.0), right: 4.0, bottom: 0.0 } })
+            v.button_box("open", one.name, .Fill, .Fixed { pt: 32.0 }, st, .OpenView { view: i })
+            v.describe_label("Open ${one.name}")
+            v.row("change", ui.Box { h: .Fixed { pt: SHELF_ROW - 33.0 }, gap: 10.0 }) { mut v =>
+                let links: [str] = ["Rename", "Replace", "Delete"]
+                for k in 0..3u64 {
+                    link(mut v, t, links[k], links[k], if k == 0 { .NameView { view: i } } else if k == 1 { .ReplaceView { view: i } } else { .DeleteView { view: i } })
+                    v.describe_label("${links[k]} ${one.name}")
+                }
+            }
+        }
+        rule(mut v, "under", t.faint_line, true)
+    }
+}

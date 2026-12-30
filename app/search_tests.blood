@@ -1,0 +1,71 @@
+/// The table of section 6.5 in the specification, with the real data.
+namespace starmap_navigator.search
+
+priv fn first(s: starmap_navigator.App, query: str) -> str {
+    let a = find(s.index, s.catalog, s.order, query, 9)
+    if a.found.len() == 0 { return "" }
+    match a.found[0].hit {
+        .Star { star } => s.catalog.stars[star].name.clone()
+        .LonePlanet { planet } => s.catalog.planets[planet].name.clone()
+        .Pad => "Scratchpad"
+    }
+}
+
+test "names are the same with or without hyphens, spaces and large letters" {
+    assert clean("GJ551") == "gj 551" && clean("Gliese 551") == "gj 551" && clean(" gl-551 ") == "gj 551"
+    assert clean("TRAPPIST-1 e") == "trappist 1 e" && clean("Barnard's  Star") == "barnards star"
+    // "Gl" is a catalogue only in front of a number.
+    assert clean("gl a") == "gl a" && clean("Glow 5") == "glow 5" && clean("") == "" && clean("--") == ""
+}
+
+test "the first results are the right ones" {
+    provide { std.sys.Host } {
+        let s = starmap_navigator.start(starmap_navigator.samples.catalog())
+        let asked: [str] = ["proxima", "gj 551", "GJ551", "Gliese 551", "hip 70890", "HIP70890"]
+        for i in 0..asked.len() { assert first(s, asked[i]) == "Proxima Centauri" }
+        assert first(s, "trappist-1 e") == "TRAPPIST-1" && first(s, "barnards star") == "Barnard's Star" && first(s, "sun") == "Sun"
+        let a = find(s.index, s.catalog, s.order, "alpha centauri", 9)
+        assert a.found.len() >= 3 && a.found[0].rank == .Start && a.found[2].rank == .Words
+        let names: [str] = ["Alpha Centauri A", "Alpha Centauri B", "Proxima Centauri"]
+        for i in 0..3u64 { assert a.found[i].hit is .Star { star } && s.catalog.stars[star].name == names[i] }
+        // The star's number in Gaia's list works too.
+        assert first(s, "Gaia DR3 5853498713190525696") == "Proxima Centauri"
+    }
+}
+
+test "it says which other name matched" {
+    provide { std.sys.Host } {
+        let s = starmap_navigator.start(starmap_navigator.samples.catalog())
+        assert find(s.index, s.catalog, s.order, "hip 70890", 9).found[0].by == "HIP 70890"
+        assert find(s.index, s.catalog, s.order, "trappist 1 e", 9).found[0].by == "TRAPPIST-1 e"
+        assert find(s.index, s.catalog, s.order, "proxima centauri", 9).found[0].by == ""
+    }
+}
+
+test "misspelled names are found, but numbers must fit" {
+    provide { std.sys.Host } {
+        let s = starmap_navigator.start(starmap_navigator.samples.catalog())
+        assert first(s, "proxmia") == "Proxima Centauri" && first(s, "teagardens star") == "Teegarden's Star" && first(s, "betelgeuze") == ""
+        assert first(s, "trapist-1") == "TRAPPIST-1"
+        assert first(s, "xyzzy") == "" && first(s, "") == "" && first(s, "?") == ""
+    }
+}
+
+test "words in the type and the notes count, and the rest is counted" {
+    provide { std.sys.Host } {
+        let s = starmap_navigator.start(starmap_navigator.samples.catalog())
+        let a = find(s.index, s.catalog, s.order, "white dwarf", 9)
+        assert a.total >= 476 && a.found.len() == 9
+        // Equal results: the nearest first.
+        assert first(s, "white dwarf") == "Sirius B"
+        assert find(s.index, s.catalog, s.order, "brightness varies", 9).total > 500
+    }
+}
+
+test "a planet without its star is found and says so" {
+    provide { std.sys.Host } {
+        let s = starmap_navigator.start(starmap_navigator.samples.catalog())
+        let a = find(s.index, s.catalog, s.order, "hip 86221 b", 9)
+        assert a.found.len() == 1 && a.found[0].hit is .LonePlanet { planet } && s.catalog.planets[planet].name == "HIP 86221 b"
+    }
+}

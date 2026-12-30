@@ -1,0 +1,304 @@
+/// What a theme is: colours, fonts, sizes and how stars are drawn. A theme never holds state.
+/// To add one: a new `Id`, a file like theme_bridge.blood, and the lines that the compiler then asks for.
+namespace starmap_navigator.theme
+
+@derive(Copy, Eq, Show)
+pub enum Id { Bridge, Dial, Chart, Dark, Green, Blood }
+
+/// In the order of the menu. Command-1 is the first one.
+pub fn all() -> Vec<Id> { [.Bridge, .Dial, .Chart, .Dark, .Green, .Blood] }
+
+pub fn number(id: Id) -> u64 { match id { .Bridge => 0, .Dial => 1, .Chart => 2, .Dark => 3, .Green => 4, .Blood => 5 } }
+
+pub fn name(id: Id) -> str { match id { .Bridge => "Bridge", .Dial => "Dial", .Chart => "Chart", .Dark => "Dark", .Green => "Green", .Blood => "Blood" } }
+
+/// How the selected star is marked.
+@derive(Copy, Eq)
+pub enum Mark { Corners, Circles, Square, Cog, Cross, Target }
+
+/// How the types are listed: with bars, with the count beside the name, in two columns, or with their marks behind glass.
+@derive(Copy, Eq)
+pub enum Rows { Bars, Beside, Pairs, Lenses }
+
+/// How a fact is written: its name and value at both ends of a line, the same with lines between them, one above the other,
+/// with dotted lines between them, or with dots from the name to the value.
+@derive(Copy, Eq)
+pub enum Facts { Ends, Ruled, Stacked, Dotted, Leaders }
+
+/// How buttons, sliders and switches are drawn: flat, as brass on iron, as ink on parchment, as light on a green screen,
+/// as the thick keys of a machine, or as red stamps on black.
+@derive(Copy, Eq)
+pub enum Look { Plain, Brass, Paper, Tube, Keys, Stamp }
+
+/// The slots of a theme's fonts. Every theme has its own, so all fonts are ready and a switch takes no time.
+@derive(Copy)
+pub struct Faces { pub plain: u8, pub medium: u8, pub strong: u8, pub mono: u8, pub mono_strong: u8, pub title: u8 }
+
+pub const FACES: u64 = 6
+
+/// `ui` keeps the numbers below 16 for itself.
+pub fn faces(id: Id) -> Faces {
+    let first = 16u8 + (number(id) * FACES).to_u8()
+    Faces { plain: first, medium: first + 1u8, strong: first + 2u8, mono: first + 3u8, mono_strong: first + 4u8, title: first + 5u8 }
+}
+
+/// How much larger than the letters of Bridge this font must be to look as large. All sizes in the panels are those of Bridge.
+pub fn scale(face: u8) -> f32 {
+    if face < faces(.Dark).plain { return 1.0 }
+    let slot = (face - 16u8) % FACES.to_u8()
+    if face < faces(.Green).plain { return if slot < 3u8 { 1.23 } else if slot < 5u8 { 1.17 } else { 1.0 } }
+    if face >= faces(.Blood).plain { return 1.0 }
+    if slot == 1u8 || slot == 2u8 { 1.07 } else if slot == 5u8 { 1.0 } else { 1.52 }
+}
+
+/// How high a line of this font is by itself, for 1 point of size. Only for fonts with a `scale` of their own.
+pub fn line_box(face: u8) -> f32 {
+    let slot = (face - 16u8) % FACES.to_u8()
+    if face >= faces(.Blood).plain { return 1.25 }
+    if face < faces(.Green).plain { if slot == 3u8 || slot == 4u8 { 1.123 } else { 1.48 } } else if slot == 1u8 || slot == 2u8 { 1.574 } else { 1.0 }
+}
+
+pub struct FontFile { pub face: u8, pub file: str }
+
+pub struct Theme {
+    pub id: Id
+    /// Decides the window's own frame and buttons.
+    pub dark: bool
+    pub face: Faces
+    /// Behind the map.
+    pub ground: ui.Color
+    pub panel: ui.Color
+    /// What the text of the side panels lies on.
+    pub base: ui.Color
+    pub line: ui.Color
+    pub faint_line: ui.Color
+    pub text: ui.Color
+    pub quiet: ui.Color
+    /// Names on the map.
+    pub label: ui.Color
+    pub accent: ui.Color
+    /// Text on a surface in the accent colour.
+    pub on_accent: ui.Color
+    pub route: ui.Color
+    /// Text on a surface in the route's colour, and the outline of a button for travel.
+    pub on_route: ui.Color
+    pub route_line: ui.Color
+    /// From one hop to the most. The strength changes evenly, so the order is clear without the colours too.
+    pub reach: Vec<ui.Color>
+    /// Stars that no hop leads to.
+    pub lost: ui.Color
+    /// Outline of a button that is not filled.
+    pub outline: ui.Color
+    /// Distance rings and axes, with their strength.
+    pub ring: ui.Color
+    pub ring_alpha: f32
+    pub drop_alpha: f32
+    pub planet_ring: ui.Color
+    /// One colour for each group of types, for the list of filters.
+    pub tones: Vec<ui.Color>
+    /// Stars have the colours of their types instead of their own.
+    pub flat: bool
+    /// Whether each type has its own shape when the theme is used for the first time.
+    pub shapes: bool
+    pub glow: bool
+    pub mark: Mark
+    /// Corners of lists and sheets, in points.
+    pub radius: f32
+    /// Buttons are fully round.
+    pub round: bool
+    pub rows: Rows
+    pub facts: Facts
+    /// Radius of the dots beside the types.
+    pub dot: f32
+    /// The route is drawn like a metro line.
+    pub metro: bool
+    /// The name of the app, and the name of the selected star at its largest and smallest.
+    pub title_size: f32
+    pub title_ink: ui.Color
+    pub name_most: f32
+    pub name_least: f32
+    pub look: Look = .Plain
+    /// Buttons that are on, and the words on them. Only for brass and stamps.
+    pub lit: ui.Color = ui.Color.clear()
+    pub on_lit: ui.Color = ui.Color.clear()
+    /// Labels, buttons and the names on the map are in capital letters.
+    pub caps: bool = false
+    /// Labels and buttons begin with a small letter.
+    pub lower: bool = false
+    /// The outline of a button, in points.
+    pub edge: f32 = 1.0
+    /// Names on the map: most of them, and the important ones. How high their boxes are.
+    pub label_size: f32 = 12.0
+    pub label_main: f32 = 13.0
+    pub label_tall: f32 = 17.0
+    /// From the selected star to the edge of its mark.
+    pub mark_size: f32 = 13.0
+    /// The name of the selected star lies on a surface in the colour of the route.
+    pub boxed: bool = false
+}
+
+/// The corners of a button that is this high.
+pub fn Theme.corner(t: Theme, tall: f32) -> f32 { if t.round { tall * 0.5 } else { 0.0 } }
+
+/// The colour of a star on the map.
+pub fn Theme.ink(t: Theme, m: starmap_navigator.Mark) -> ui.Color { if t.flat { t.tones[m.group] } else { m.ink } }
+
+pub fn of(id: Id) -> Theme {
+    match id {
+        .Bridge => starmap_navigator.theme_bridge.theme()
+        .Dial => starmap_navigator.theme_dial.theme()
+        .Chart => starmap_navigator.theme_chart.theme()
+        .Dark => starmap_navigator.theme_dark.theme()
+        .Green => starmap_navigator.theme_green.theme()
+        .Blood => starmap_navigator.theme_blood.theme()
+    }
+}
+
+/// The files in the order of the slots: plain, medium, strong, numbers, strong numbers, titles.
+pub fn fonts(id: Id) -> Vec<FontFile> {
+    let files: Vec<str> = match id {
+        .Bridge => ["ChakraPetch-Regular", "ChakraPetch-Medium", "ChakraPetch-SemiBold", "JetBrainsMono-Regular", "JetBrainsMono-SemiBold", "ChakraPetch-SemiBold"]
+        .Dial => ["Sora-Regular", "Sora-Medium", "Sora-SemiBold", "Sora-Regular", "Sora-SemiBold", "Michroma-Regular"]
+        .Chart => ["Archivo-Regular", "Archivo-Medium", "Archivo-SemiBold", "IBMPlexMono-Regular", "IBMPlexMono-SemiBold", "ArchivoSemiExpanded-Bold"]
+        .Dark => ["Grenze-Regular", "Grenze-Medium", "Grenze-SemiBold", "CourierPrime-Regular", "CourierPrime-Bold", "GrenzeGotisch-Bold"]
+        // The keys beside the screen have the second and the third.
+        .Green => ["VT323-Regular", "SairaCondensed-SemiBold", "SairaCondensed-Bold", "VT323-Regular", "VT323-Regular", "VT323-Regular"]
+        // The fifth is for headings. All others have letters of the same width.
+        .Blood => ["OpenMonoKinky-Regular", "OpenMonoKinky-Regular", "OpenMono-Bold", "OpenMonoKinky-Regular", "OpenMonoCondensed-Medium", "Anton-Regular"]
+    }
+    let first = faces(id).plain
+    let out: Vec<FontFile> = []
+    for i in 0..files.len() { out.push(FontFile { face: first + i.to_u8(), file: "${files[i]}.ttf" }) }
+    out
+}
+
+/// The field that Command-F goes to.
+pub fn search(id: Id) -> ui.Id {
+    match id {
+        .Bridge => starmap_navigator.theme_bridge.search()
+        .Dial => starmap_navigator.theme_dial.search()
+        .Chart => starmap_navigator.theme_chart.search()
+        .Dark => starmap_navigator.theme_dark.search()
+        .Green => starmap_navigator.theme_green.search()
+        .Blood => starmap_navigator.theme_blood.search()
+    }
+}
+
+/// The rows of the star list, for the arrow keys.
+pub fn rows(id: Id) -> ui.Id {
+    match id {
+        .Chart => starmap_navigator.theme_chart.rows()
+        _ => ui.key("root").child("drawer-place").child("drawer").child("body").child("rows")
+    }
+}
+
+/// The colours and fonts that a note is written with. Dark has parchment for it.
+pub fn paper(id: Id) -> Theme { if id == .Dark { starmap_navigator.theme_dark.sheet() } else { of(id) } }
+
+/// How high the selected star must be to be useful beside the engine. A note needs more than the facts, because it doesn't scroll as a whole.
+pub fn star_needs(s: starmap_navigator.App, usual: f32) -> f32 { if s.tab == .Notes { usual + 130.0 } else { usual } }
+
+/// Whether the results of the search lie over the note. The editor belongs to macOS and would be on top of them.
+pub fn over_note(s: starmap_navigator.App) -> bool {
+    if !s.searching || s.query.is_empty() { return false }
+    match s.theme { .Dark => true, .Blood => true, .Green => s.window.w < 1300.0, _ => false }
+}
+
+/// Whether the notes and the engine have room together. If not, the engine goes away when a note is wanted.
+pub fn note_beside_engine(s: starmap_navigator.App) -> bool { 
+    let h = s.window.h
+    match s.theme {
+        .Bridge => starmap_navigator.theme_bridge.both(s, h)
+        .Dial => starmap_navigator.theme_dial.both(s, s.window)
+        .Chart => starmap_navigator.theme_chart.both(s, h)
+        .Dark => starmap_navigator.theme_dark.both(s, h)
+        .Green => starmap_navigator.theme_green.both(s, h)
+        .Blood => starmap_navigator.theme_blood.both(s, h)
+    }
+ }
+
+/// The place of the note in the window, the field for a web address above it, and the field for the name of a view.
+pub fn note(id: Id) -> ui.Id { notes(id).child("page").child("note") }
+pub fn address(id: Id) -> ui.Id { notes(id).child("page").child("link").child("address") }
+pub fn view_name(id: Id, view: u64) -> ui.Id { ui.Id.index(shelf(id).child("rows"), view).child("name") }
+
+priv fn notes(id: Id) -> ui.Id {
+    let all = ui.key("root").child("all")
+    match id {
+        .Dial => ui.key("root").child("right-place").child("right").child("star").child("sheet").child("notes")
+        .Dark => all.child("body").child("right").child("star").child("text").child("selected").child("notes")
+        .Green => all.child("screen").child("body").child("right").child("star").child("selected").child("notes")
+        _ => all.child("body").child("right").child("star").child("selected").child("notes")
+    }
+}
+
+priv fn shelf(id: Id) -> ui.Id {
+    let all = ui.key("root").child("all")
+    let place = match id {
+        .Dial => ui.key("root").child("shelf-place")
+        .Green => all.child("screen").child("body").child("map").child("shelf-place")
+        _ => all.child("body").child("map").child("shelf-place")
+    }
+    place.child("shelf")
+}
+
+/// How high the rows of the star list are together, in a window of this size.
+pub fn list_tall(s: starmap_navigator.App, window: ui.Size) -> f32 {
+    match s.theme {
+        .Bridge => starmap_navigator.theme_bridge.drawer(window).h - starmap_navigator.panels.DRAWER_HEAD
+        .Dial => starmap_navigator.theme_dial.drawer(window).h - starmap_navigator.panels.DRAWER_HEAD
+        .Chart => starmap_navigator.theme_chart.list_tall(window)
+        .Dark => starmap_navigator.theme_dark.drawer(window).h - starmap_navigator.panels.DRAWER_HEAD
+        .Green => starmap_navigator.theme_green.drawer(window).h - starmap_navigator.panels.DRAWER_HEAD
+        .Blood => starmap_navigator.theme_blood.drawer(window).h - starmap_navigator.panels.DRAWER_HEAD
+    }
+}
+
+/// Where on the map the centre is, how far the radius reaches, and where names may be. `size` is the room of the map.
+pub fn place(s: starmap_navigator.App, size: ui.Size) -> starmap_navigator.sky.Place {
+    match s.theme {
+        .Bridge => starmap_navigator.sky.middle(size.w, size.h)
+        .Dial => starmap_navigator.theme_dial.place(s, size)
+        .Chart => starmap_navigator.theme_chart.place(size)
+        .Dark => starmap_navigator.theme_dark.place(size)
+        .Green => starmap_navigator.theme_green.place(size)
+        .Blood => starmap_navigator.theme_blood.place(size)
+    }
+}
+
+/// Where the map has no names, because something of the theme lies there.
+pub fn covered(s: starmap_navigator.App, size: ui.Size) -> Vec<ui.Rect> {
+    match s.theme {
+        .Dark => starmap_navigator.theme_dark.covered(size)
+        .Green => starmap_navigator.theme_green.covered(size)
+        _ => []
+    }
+}
+
+/// Whether the map can be seen at this place. A star that can't be seen can't be clicked.
+pub fn seen_at(s: starmap_navigator.App, x: f32, y: f32, size: ui.Size) -> bool {
+    let a = place(s, size).area
+    if x < a.x || y < a.y || x > a.x + a.w || y > a.y + a.h { return false }
+    s.theme != .Dark || starmap_navigator.theme_dark.is_inside(size, x, y)
+}
+
+/// Lays the panels and the map out in the window.
+pub fn window(s: starmap_navigator.App, mut v: ui.View<starmap_navigator.Msg>) {
+    match s.theme {
+        .Bridge => starmap_navigator.theme_bridge.window(s, mut v)
+        .Dial => starmap_navigator.theme_dial.window(s, mut v)
+        .Chart => starmap_navigator.theme_chart.window(s, mut v)
+        .Dark => starmap_navigator.theme_dark.window(s, mut v)
+        .Green => starmap_navigator.theme_green.window(s, mut v)
+        .Blood => starmap_navigator.theme_blood.window(s, mut v)
+    }
+}
+
+/// Below this width, the panel of the selected star can be folded away.
+pub const NARROW: f32 = 1280.0
+
+/// Whether something that scrolls lies on the map at this place. The other themes keep it beside the map.
+pub fn scrolls_at(s: starmap_navigator.App, x: f32, y: f32, size: ui.Size) -> bool { s.theme == .Dial && starmap_navigator.theme_dial.scrolls_at(s, x, y, size) }
+
+/// Whether the side with the selected star is there. The settings of the ship need it too.
+pub fn has_side(s: starmap_navigator.App, w: f32) -> bool { w >= NARROW || !s.folded || s.travel.engine_open }

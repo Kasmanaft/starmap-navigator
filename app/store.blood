@@ -1,0 +1,212 @@
+/// What the app remembers: the theme and in which themes the types have shapes, the notes, and the saved views.
+/// A broken file never stops the app.
+namespace starmap_navigator.store
+
+const VERSION: u32 = 1u32
+
+pub struct Kept {
+    pub theme: starmap_navigator.theme.Id
+    /// For each theme, in the order of the menu.
+    pub shapes: Vec<bool>
+}
+
+/// The file. Themes are written with their names, so their order can change later.
+@derive(std.Json)
+struct File { version: u32, theme: str, shapes: Vec<str> }
+
+pub fn fresh() -> Kept {
+    Kept { theme: .Bridge, shapes: [starmap_navigator.theme.of(id).shapes for id in starmap_navigator.theme.all()] }
+}
+
+pub fn write(k: Kept) -> str {
+    let all = starmap_navigator.theme.all()
+    let shapes: Vec<str> = []
+    for i in 0..all.len() { if k.shapes[i] { shapes.push(starmap_navigator.theme.name(all[i])) } }
+    std.json.encode(File { version: VERSION, theme: starmap_navigator.theme.name(k.theme), shapes })
+}
+
+/// `.None` when this is no file of ours, or from a newer version of the app.
+pub fn read(text: str) -> Option<Kept> {
+    let f = std.json.decode<File>(text) catch { std.json.Bad { .. } => return .None }
+    if f.version != VERSION { return .None }
+    let all = starmap_navigator.theme.all()
+    let theme: Option<starmap_navigator.theme.Id> = .None
+    let shapes: Vec<bool> = []
+    for i in 0..all.len() {
+        let name = starmap_navigator.theme.name(all[i])
+        if f.theme == name { theme = .Some(all[i]) }
+        let on = false
+        for k in 0..f.shapes.len() { if f.shapes[k] == name { on = true } }
+        shapes.push(on)
+    }
+    let .Some(id) = theme else { return .None }
+    .Some(Kept { theme: id, shapes })
+}
+
+/// Reads the settings. A file that makes no sense is kept as `state-broken.json`, and the app starts fresh.
+pub fn open(folder: str) -> Kept needs { std.sys.Fs, std.sys.Stdio } {
+    let path = "$folder/state.json"
+    if !(std.sys.Fs.exists(path) ?? false) { return fresh() }
+    let kept: Option<Kept> = try { read(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Cannot read $path"); return fresh() }
+        std.Malformed { .. } => .None
+    }
+    if kept is .Some(k) { return k }
+    std.sys.Stdio.eprintln("$path makes no sense. It is kept as state-broken.json.")
+    std.sys.Fs.rename(path, "$folder/state-broken.json") catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("Cannot rename $path") }
+    fresh()
+}
+
+/// `write_atomic` writes a new file and then renames it, so a crash in between can't leave half a file.
+/// When the disk is full or the folder is locked, the app goes on and only forgets the change.
+pub fn save(folder: str, k: Kept) needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write_atomic("$folder/state.json", std.bytes.of_str(write(k)))?
+    } catch { std.sys.IoError { path, .. } => std.sys.Stdio.eprintln("Cannot save $path") }
+}
+
+/// One note in its file. The text is Markdown, so it can be read without the app.
+@derive(std.Json)
+struct Written { star: str, name: str, changed: str, text: str }
+
+@derive(std.Json)
+struct Notes { version: u32, notes: Vec<Written> }
+
+@derive(std.Json)
+struct Views { version: u32, views: Vec<starmap_navigator.views.View> }
+
+/// So many older versions of the notes stay, in a folder of their own.
+pub const VERSIONS: u64 = 10
+/// A new one is kept at most once an hour, in seconds. Otherwise ten of them would only go back a few minutes.
+const HOUR: i64 = 3600
+
+/// What the app knows about the file with the notes.
+pub struct Shelfmark {
+    pub folder: str
+    /// When the file was changed the last time, in nanoseconds, as far as this app knows. Another copy of the app can write it too.
+    pub seen: i64 = 0
+    /// When the newest of the older versions was kept, in seconds.
+    pub kept: i64 = 0
+    /// The file is there but can't be read or moved, so it must not be written over.
+    pub locked: bool = false
+}
+
+pub fn write_notes(all: [starmap_navigator.notes.Note]) -> str {
+    let notes: Vec<Written> = [Written { star: n.star.clone(), name: n.name.clone(), changed: std.time.format_rfc3339(std.time.Timestamp { ns: n.at * 1000000000 }), text: n.text.clone() } for n in all]
+    std.json.encode_pretty(Notes { version: VERSION, notes })
+}
+
+/// `.None` when this is no file of ours, or from a newer version of the app.
+pub fn read_notes(text: str) -> Option<Vec<starmap_navigator.notes.Note>> {
+    let f = std.json.decode<Notes>(text) catch { std.json.Bad { .. } => return .None }
+    if f.version != VERSION { return .None }
+    let out: Vec<starmap_navigator.notes.Note> = []
+    for i in 0..f.notes.len() {
+        let n = f.notes[i]
+        let at = std.time.parse_rfc3339(n.changed) catch { std.Malformed { .. } => std.time.Timestamp { ns: 0 } }
+        out.push(starmap_navigator.notes.Note { star: n.star.clone(), name: n.name.clone(), text: n.text.clone(), at: at.ns / 1000000000 })
+    }
+    .Some(out)
+}
+
+priv fn older(folder: str) -> str { "$folder/older notes" }
+
+/// The older versions, the oldest first. Their names begin with the date.
+pub fn versions(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let found = std.sys.Fs.list(older(folder)) catch { std.sys.IoError { .. } => return out }
+    for i in 0..found.len() { if found[i].name.starts_with("notes ") && found[i].name.ends_with(".json") { out.push(found[i].name.clone()) } }
+    out.sort()
+    out
+}
+
+/// A name that is not taken yet, so nothing is ever written over.
+priv fn free(folder: str, name: str) -> str needs { std.sys.Fs } {
+    let n: u64 = 1
+    loop {
+        let path = if n == 1 { "$folder/$name.json" } else { "$folder/$name $n.json" }
+        if !(std.sys.Fs.exists(path) ?? true) || n > 1000 { return path }
+        n += 1
+    }
+}
+
+priv fn changed(path: str) -> i64 needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return 0 }
+    st.modified.ns
+}
+
+/// Reads the notes. A file that makes no sense is kept, and the newest older version that can be read takes its place.
+pub fn open_notes(folder: str) -> (Shelfmark, Vec<starmap_navigator.notes.Note>) needs { std.sys.Fs, std.sys.Stdio } {
+    let path = "$folder/notes.json"
+    let mark = Shelfmark { folder: folder.clone() }
+    let old = versions(folder)
+    if old.len() > 0 { mark.kept = changed("${older(folder)}/${old[old.len() - 1]}") / 1000000000 }
+    if !(std.sys.Fs.exists(path) ?? true) { return (mark, []) }
+    mark.seen = changed(path)
+    let found: Option<Vec<starmap_navigator.notes.Note>> = try { read_notes(std.sys.Fs.read_text(path)?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }
+    if found is .Some(all) { return (mark, all.clone()) }
+    let aside = free(folder, "notes-broken")
+    std.sys.Stdio.eprintln("$path makes no sense. It is kept as $aside.")
+    std.sys.Fs.rename(path, aside) catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Cannot rename $path"); mark.locked = true } }
+    mark.seen = 0
+    for i in 0..old.len() {
+        let one = "${older(folder)}/${old[old.len() - 1 - i]}"
+        let all: Option<Vec<starmap_navigator.notes.Note>> = try { read_notes(std.sys.Fs.read_text(one)?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }
+        if all is .Some(notes) { return (mark, notes.clone()) }
+    }
+    (mark, [])
+}
+
+/// Writes the notes, and keeps the version from before when it is time or when `careful`. Fails when they are not saved.
+/// `now` is in seconds, and `zone` is how much the clock here is ahead of UTC.
+pub fn save_notes(mut m: Shelfmark, mut b: starmap_navigator.notes.Book, now: i64, zone: i64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if m.locked { fail std.sys.IoError { path: "${m.folder}/notes.json", kind: .Denied } }
+    let path = "${m.folder}/notes.json"
+    std.sys.Fs.make_dir_all(m.folder)?
+    let there = changed(path)
+    if there != 0 {
+        if there != m.seen { merge(path, mut b) }
+        if b.careful || there != m.seen || (now - m.kept >= HOUR && there / 1000000000 > m.kept) { keep(mut m, path, now, zone)? }
+    }
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(write_notes(b.all)))?
+    m.seen = changed(path)
+    b.careful = false
+}
+
+/// Another copy of the app wrote the file. The newer text of each note wins, and the file from before is kept.
+priv fn merge(path: str, mut b: starmap_navigator.notes.Book) needs { std.sys.Fs } {
+    let found: Option<Vec<starmap_navigator.notes.Note>> = try { read_notes(std.sys.Fs.read_text(path)?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }
+    let .Some(all) = found else { return }
+    for i in 0..all.len() {
+        let one = all[i]
+        if starmap_navigator.notes.note_of(b, one.star) is .Some(k) { if one.at > b.all[k].at { b.all[k] = one.clone() } } else { b.all.push(one.clone()) }
+    }
+}
+
+priv fn keep(mut m: Shelfmark, path: str, now: i64, zone: i64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let folder = older(m.folder)
+    std.sys.Fs.make_dir_all(folder)?
+    let name = std.time.format_civil(std.time.at_offset(std.time.Timestamp { ns: now * 1000000000 }, zone), "notes %Y-%m-%d %H.%M.%S")
+    std.sys.Fs.write_atomic(free(folder, name), std.sys.Fs.read(path)?)?
+    m.kept = now
+    let all = versions(m.folder)
+    if all.len() > VERSIONS { for i in 0..all.len() - VERSIONS { std.sys.Fs.remove("$folder/${all[i]}")? } }
+}
+
+/// Reads the saved views. A file that makes no sense is kept.
+pub fn open_views(folder: str) -> Vec<starmap_navigator.views.View> needs { std.sys.Fs, std.sys.Stdio } {
+    let path = "$folder/views.json"
+    if !(std.sys.Fs.exists(path) ?? false) { return [] }
+    let found: Option<Views> = try { .Some(std.json.decode<Views>(std.sys.Fs.read_text(path)?)?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None, std.json.Bad { .. } => .None }
+    if found is .Some(f) { if f.version == VERSION { return f.views.clone() } }
+    let aside = free(folder, "views-broken")
+    std.sys.Stdio.eprintln("$path makes no sense. It is kept as $aside.")
+    std.sys.Fs.rename(path, aside) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("Cannot rename $path") }
+    []
+}
+
+pub fn save_views(folder: str, all: [starmap_navigator.views.View]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.Fs.write_atomic("$folder/views.json", std.bytes.of_str(std.json.encode_pretty(Views { version: VERSION, views: all.to_vec() })))?
+}

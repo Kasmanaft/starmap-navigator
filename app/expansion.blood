@@ -1,0 +1,192 @@
+/// Spreading from star to star. Each star that is reached becomes a base and sends ships on. No window needed.
+/// The work can be done in slices, so the window never has to wait for it.
+namespace starmap_navigator.expansion
+
+@derive(Copy)
+pub struct Plan {
+    pub drive: starmap_navigator.engine.Drive = starmap_navigator.engine.Drive {}
+    /// Longest hop in light years.
+    pub hop: f32 = 10.0
+    /// Years that a new base needs before its first ships leave, and between two launches.
+    pub pause: f64 = 20.0
+    /// Ships per launch. 0 means enough ships for every star in range.
+    pub ships: u64 = 0
+}
+
+pub const NEVER: f64 = 1.0e30
+
+/// Who arrives where and when. Years count from the first launch, and pass outside of the ships.
+pub struct Spread {
+    pub start: u64
+    /// The arrival at each star, or `NEVER`.
+    pub year: Vec<f64>
+    /// When the ship to each star left, and from which one.
+    pub left: Vec<f64>
+    pub from: Vec<u64>
+    /// How many hops lead from the start to each star.
+    pub hops: Vec<u32>
+    /// All bases, the first ones first. It begins with the start.
+    pub order: Vec<u64>
+    /// How many bases there could be, with the start.
+    pub allowed: u64
+    /// The hop length that would connect the ones that are never reached. `.None` when there are none.
+    pub enough: Option<f32> = .None
+}
+
+/// How many bases there are in a year.
+pub fn Spread.bases(s: Spread, year: f64) -> u64 { std.slice.partition_point(s.order, { star => s.year[star] <= year }) }
+
+/// The year of the last arrival.
+pub fn Spread.last(s: Spread) -> f64 { if s.order.is_empty() { 0.0 } else { s.year[s.order[s.order.len() - 1]] } }
+
+/// The heap gives the smallest key first, and of equal ones the star that comes first in the table.
+@derive(Copy)
+priv struct Next { key: f64, star: u64 }
+
+impl Eq for Next { fn eq(a: Next, b: Next) -> bool { a.key == b.key && a.star == b.star } }
+impl Ord for Next {
+    fn cmp(a: Next, b: Next) -> Ordering { if a.key != b.key { if a.key < b.key { .Greater } else { .Less } } else { b.star.cmp(a.star) } }
+    fn unordered(o: Next) -> bool { o.key != o.key }
+}
+
+/// An expansion that is being worked out.
+pub struct Work {
+    plan: Plan
+    at: Vec<math.Vec3>
+    on: Vec<bool>
+    grid: starmap_navigator.grid.Grid
+    open: std.BinaryHeap<Next>
+    near: Vec<starmap_navigator.grid.Hop>
+    pub out: Spread
+    /// After the ships come the stars that none reaches: with which hops would they be connected?
+    joining: bool = false
+    limit: f32 = 0.0
+    joined: u64 = 0
+    longest: f64 = 0.0
+    best: Vec<f32> = []
+}
+
+pub fn begin(at: [math.Vec3], stop: [bool], start: u64, p: Plan) -> Work {
+    let n = at.len()
+    let on: Vec<bool> = stop.to_vec()
+    on[start] = false
+    let allowed: u64 = 1
+    for i in 0..n { if on[i] { allowed += 1 } }
+    let w = Work {
+        plan: p, grid: starmap_navigator.grid.build(at, on, p.hop), at: at.to_vec(), on, open: std.BinaryHeap.new(), near: []
+        out: Spread { start, year: Vec.filled(n, NEVER), left: Vec.filled(n, NEVER), from: Vec.filled(n, start), hops: Vec.filled(n, 0u32), order: [], allowed }
+    }
+    w.out.year[start] = 0.0
+    w.open.push(Next { key: 0.0, star: start })
+    w
+}
+
+/// Goes on for about `most` comparisons of two stars. Says whether everything is done.
+pub fn Work.step(mut w: Work, most: u64) -> bool {
+    let spent: u64 = 0
+    while spent < most {
+        if w.open.pop() is .Some(o) {
+            if w.joining { w.join(o) } else if w.plan.ships == 0 { w.wave(o) } else { w.launch(o) }
+            // The cubes around a star hold about six times as many stars as the ball inside them.
+            spent += 60 + w.near.len() * 6
+            continue
+        }
+        if !w.joining { w.sort() } else if w.joined == w.out.allowed {
+            w.out.enough = .Some(w.longest.to_f32())
+            return true
+        }
+        if w.out.order.len() == w.out.allowed { return true }
+        w.widen()
+        spent += w.at.len() * 12
+    }
+    false
+}
+
+/// Enough ships for all: a base sends one to every star in range as soon as it can. The first that arrives counts.
+priv fn Work.wave(mut w: Work, o: Next) {
+    let u = o.star
+    w.near.clear()
+    // An earlier ship has been here.
+    if o.key > w.out.year[u] { return }
+    let start = u == w.out.start
+    if !start { w.grid.remove(u) }
+    w.grid.around(w.at[u], w.plan.hop, mut w.near)
+    let leave = o.key + (if start { 0.0 } else { w.plan.pause })
+    for i in 0..w.near.len() {
+        let v = w.near[i].star
+        let year = leave + starmap_navigator.engine.trip(w.plan.drive, w.near[i].ly.to_f64()).outside
+        if year < w.out.year[v] {
+            w.arrive(v, u, leave, year)
+            w.open.push(Next { key: year, star: v })
+        }
+    }
+}
+
+priv fn Work.arrive(mut w: Work, star: u64, from: u64, left: f64, year: f64) {
+    w.out.year[star] = year
+    w.out.left[star] = left
+    w.out.from[star] = from
+    w.out.hops[star] = w.out.hops[from] + 1u32
+}
+
+/// A number of ships: each goes to the nearest star that is still free, which is taken from that moment.
+priv fn Work.launch(mut w: Work, o: Next) {
+    let u = o.star
+    w.grid.around(w.at[u], w.plan.hop, mut w.near)
+    let free = w.near.len()
+    for k in 0..std.num.min(w.plan.ships, free) {
+        // The nearest of the rest comes to place `k`.
+        let best = k
+        for i in k + 1..free {
+            let (a, b) = (w.near[i], w.near[best])
+            if a.ly < b.ly || (a.ly == b.ly && a.star < b.star) { best = i }
+        }
+        let hop = w.near[best]
+        w.near[best] = w.near[k]
+        w.near[k] = hop
+        let year = o.key + starmap_navigator.engine.trip(w.plan.drive, hop.ly.to_f64()).outside
+        w.arrive(hop.star, u, o.key, year)
+        w.grid.remove(hop.star)
+        w.open.push(Next { key: year + w.plan.pause, star: hop.star })
+    }
+    // When there were enough ships for all, nothing is left for the next launch.
+    if free > w.plan.ships { w.open.push(Next { key: o.key + w.plan.pause, star: u }) }
+}
+
+priv fn Work.sort(mut w: Work) {
+    let all: Vec<Next> = []
+    for i in 0..w.at.len() { if w.out.year[i] < NEVER { all.push(Next { key: w.out.year[i], star: i }) } }
+    all.sort()
+    // `Next` puts the smallest last.
+    for i in 0..all.len() { w.out.order.push(all[all.len() - 1 - i].star) }
+}
+
+/// Looks for the connection of all stars with longer hops than before.
+priv fn Work.widen(mut w: Work) {
+    w.limit = if w.joining { w.limit * 1.5 } else { w.plan.hop * 1.25 }
+    w.joining = true
+    w.joined = 0
+    w.longest = 0.0
+    w.grid = starmap_navigator.grid.build(w.at, w.on, w.limit)
+    w.best = Vec.filled(w.at.len(), 1.0e30)
+    w.open.push(Next { key: 0.0, star: w.out.start })
+}
+
+/// Always takes the star that is nearest to the ones that are connected. The longest of these hops is what is needed.
+priv fn Work.join(mut w: Work, o: Next) {
+    let u = o.star
+    w.near.clear()
+    if w.best[u] < 0.0 { return }
+    w.best[u] = -1.0
+    w.joined += 1
+    w.longest = std.f64.max(w.longest, o.key)
+    if u != w.out.start { w.grid.remove(u) }
+    w.grid.around(w.at[u], w.limit, mut w.near)
+    for i in 0..w.near.len() {
+        let hop = w.near[i]
+        if hop.ly < w.best[hop.star] {
+            w.best[hop.star] = hop.ly
+            w.open.push(Next { key: hop.ly.to_f64(), star: hop.star })
+        }
+    }
+}

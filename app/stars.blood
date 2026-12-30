@@ -1,0 +1,121 @@
+/// The list of stars: which are in it, in which order, and which part of it is visible. No window needed.
+namespace starmap_navigator.stars
+
+@derive(Copy, Eq, Show)
+pub enum By { Far, Name, Heat, Planets }
+
+/// How high one row is, in points.
+pub const ROW: f32 = 30.0
+
+pub struct List {
+    /// The drawer is open. In Chart, the list is always there.
+    pub open: bool = false
+    pub by: By = .Far
+    /// The other way round.
+    pub back: bool = false
+    /// Everything that the map shows. Only filled while the list is on the screen.
+    pub rows: Vec<u64> = []
+    /// How far it is scrolled, in points.
+    pub at: f32 = 0.0
+}
+
+pub fn on_screen(s: starmap_navigator.App) -> bool { s.list.open || s.theme == .Chart }
+
+@derive(Copy)
+struct Key { star: u64, key: f32, far: u64 }
+
+/// Fills the list with what the map shows. Stars without a value come last, whichever way the list is sorted.
+pub fn refill(mut s: starmap_navigator.App) {
+    s.list.rows.clear()
+    if !on_screen(s) { return }
+    let keys: Vec<Key> = Vec.with_capacity(s.shown)
+    // The hottest and the most planets first. The nearest and A first.
+    let down = (s.list.by == .Heat || s.list.by == .Planets) != s.list.back
+    for i in 0..s.inside {
+        let star = s.order[i].star
+        if !starmap_navigator.passes(s, star) { continue }
+        let value: Option<f32> = match s.list.by {
+            .Far => .Some(i.to_f32())
+            .Name => .Some(s.ranks[star].to_f32())
+            .Heat => if s.catalog.stars[star].temperature.n is .Some(k) { .Some(k.to_f32()) } else { .None }
+            .Planets => if s.catalog.stars[star].planets > 0 { .Some(s.catalog.stars[star].planets.to_f32()) } else { .None }
+        }
+        let key: f32 = if value is .Some(x) { if down { 0.0 - x } else { x } } else { 1000000000.0 }
+        keys.push(Key { star, key, far: i })
+    }
+    if s.list.by != .Far || s.list.back { keys.sort_by { (a: Key, b: Key) -> Ordering => if a.key < b.key { .Less } else if a.key > b.key { .Greater } else { a.far.cmp(b.far) } } }
+    for i in 0..keys.len() { s.list.rows.push(keys[i].star) }
+}
+
+/// The place of each star when all are sorted by name.
+pub fn ranks(names: [str]) -> Vec<u32> {
+    let order: Vec<u64> = []
+    for i in 0..names.len() { order.push(i) }
+    // Some catalogues begin a name with stars and spaces, which nobody looks for.
+    let start: Vec<u64> = [first_letter(n) for n in names]
+    order.sort_by { (a: u64, b: u64) -> Ordering => compare(names[a][start[a]..names[a].len()], names[b][start[b]..names[b].len()]) }
+    let out: Vec<u32> = Vec.filled(names.len(), 0u32)
+    for i in 0..order.len() { out[order[i]] = i.to_u32() }
+    out
+}
+
+priv fn first_letter(name: str) -> u64 {
+    for i in 0..name.len() { let b = small(name.byte(i)); if is_digit(b) || b >= 97u8 { return i } }
+    0
+}
+
+priv fn is_digit(b: u8) -> bool { b >= 48u8 && b <= 57u8 }
+
+priv fn small(b: u8) -> u8 { if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b } }
+
+/// Like a person would sort: GJ 65 before GJ 1002, and no difference between large and small letters.
+pub fn compare(a: str, b: str) -> Ordering {
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a.len() && j < b.len() {
+        let x = small(a.byte(i))
+        let y = small(b.byte(j))
+        if is_digit(x) && is_digit(y) {
+            while i + 1 < a.len() && a.byte(i) == 48u8 && is_digit(a.byte(i + 1)) { i += 1 }
+            while j + 1 < b.len() && b.byte(j) == 48u8 && is_digit(b.byte(j + 1)) { j += 1 }
+            let p = i
+            let q = j
+            while p < a.len() && is_digit(a.byte(p)) { p += 1 }
+            while q < b.len() && is_digit(b.byte(q)) { q += 1 }
+            // The longer number is the larger one.
+            if p - i != q - j { return (p - i).cmp(q - j) }
+            while i < p {
+                if a.byte(i) != b.byte(j) { return a.byte(i).cmp(b.byte(j)) }
+                i += 1
+                j += 1
+            }
+            continue
+        }
+        if x != y { return x.cmp(y) }
+        i += 1
+        j += 1
+    }
+    (a.len() - i).cmp(b.len() - j)
+}
+
+/// How far a list with so many rows can be scrolled when `tall` points of it are visible.
+pub fn most(rows: u64, tall: f32) -> f32 { std.f32.max(0.0, rows.to_f32() * ROW - tall) }
+
+/// Scrolls just enough to have this row on the screen.
+pub fn show(mut l: List, row: u64, tall: f32) {
+    let top = row.to_f32() * ROW
+    if top < l.at { l.at = top }
+    if top + ROW > l.at + tall { l.at = top + ROW - tall }
+    l.at = std.f32.max(0.0, std.f32.min(most(l.rows.len(), tall), l.at))
+}
+
+/// Has this row on the screen, in the upper part when it wasn't there before.
+pub fn bring(mut l: List, row: u64, tall: f32) {
+    let top = row.to_f32() * ROW
+    if top < l.at || top + ROW > l.at + tall { l.at = std.f32.max(0.0, std.f32.min(most(l.rows.len(), tall), top - std.f32.floor(tall / ROW * 0.35) * ROW)) }
+}
+
+pub fn row_of(l: List, star: u64) -> Option<u64> {
+    for i in 0..l.rows.len() { if l.rows[i] == star { return .Some(i) } }
+    .None
+}

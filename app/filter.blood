@@ -1,0 +1,50 @@
+/// Which stars the filters let through. No window needed.
+namespace starmap_navigator.filter
+
+/// The switches in the list of types. Each one stands for one or more values of `type`.
+pub const GROUPS: u64 = 7
+
+pub fn group_of(k: starmap_navigator.catalog.Kind) -> u64 {
+    match k {
+        .Red => 0
+        .Orange => 1
+        .Yellow => 2
+        .YellowWhite => 2
+        .White => 3
+        .BlueWhite => 3
+        .Giant => 3
+        .WhiteDwarf => 4
+        .Brown => 5
+        .Unknown => 6
+    }
+}
+
+pub fn group_name(group: u64) -> str {
+    match group {
+        0 => "Red dwarfs"
+        1 => "Orange dwarfs"
+        2 => "Yellow and yellow-white"
+        3 => "White, blue-white, giants"
+        4 => "White dwarfs"
+        5 => "Brown dwarfs"
+        _ => "Unknown type"
+    }
+}
+
+/// `off` has one bit for each group that is switched off, so a new filter lets everything through.
+@derive(Copy, Eq, Show)
+pub struct Filter { pub off: u32 = 0u32, pub planets: bool = false, pub mild: bool = false }
+
+pub fn Filter.is_on(f: Filter, group: u64) -> bool { (f.off & bit(group)) == 0u32 }
+
+pub fn Filter.flip(f: Filter, group: u64) -> Filter { Filter { off: f.off ^ bit(group), ..f } }
+
+/// Only this group.
+pub fn Filter.only(f: Filter, group: u64) -> Filter { Filter { off: bit(GROUPS) - 1u32 - bit(group), ..f } }
+
+/// Known planets, and small, mild ones. Each asks only when its switch is on.
+pub fn Filter.wants(f: Filter, planets: bool, mild: bool) -> bool { (planets || !f.planets) && (mild || !f.mild) }
+
+pub fn Filter.fits(f: Filter, group: u64, planets: bool, mild: bool) -> bool { f.is_on(group) && f.wants(planets, mild) }
+
+priv fn bit(group: u64) -> u32 { 1u32 << group.to_u32() }

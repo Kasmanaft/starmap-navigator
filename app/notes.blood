@@ -1,0 +1,209 @@
+/// Notes: one for each star, and a scratchpad for everything else. The text is Markdown here. Only the editor shows it formatted.
+namespace starmap_navigator.notes
+
+/// What the notes show: the note of the selected star, the scratchpad, all notes, or one whose star is missing from the data.
+@derive(Copy, Eq, Show)
+pub enum Page { Star, Pad, All, Lost }
+
+/// `star` is the star's number in the catalogue, so a note survives new data. It is empty for the scratchpad.
+/// `at` says when it was changed, in seconds since 1970.
+pub struct Note { pub star: str, pub name: str, pub text: str, pub at: i64 }
+
+/// Something for the editor to do. It belongs to macOS, so it waits until the message is done.
+pub enum Order { Do { what: u32 }, Link { address: str }, Write }
+
+pub struct Book {
+    pub all: Vec<Note> = []
+    pub page: Page = .Star
+    /// The star of the note on the page `Lost`.
+    pub lost: str = ""
+    /// Whose note is in the editor now.
+    pub open: Option<str> = .None
+    /// Which stars have a note. Empty until there is one.
+    pub has: Vec<bool> = []
+    pub orders: Vec<Order> = []
+    /// What the editor says about the place of its cursor: the kind of the paragraph, and bits for bold (16), italic (32),
+    /// a link (64), the keyboard (128) and a selection (256).
+    pub format: u32 = 0u32
+    /// The field for a web address is open.
+    pub linking: bool = false
+    pub address: str = ""
+    /// Something is not in the file yet.
+    pub unsaved: bool = false
+    /// A message to save is on its way.
+    pub planned: bool = false
+    /// A lot of text went away at once, so the file from before is kept.
+    pub careful: bool = false
+    /// Why saving didn't work. Empty when it did.
+    pub trouble: str = ""
+}
+
+/// The kinds of paragraphs, as the editor counts them.
+pub const PLAIN: u32 = 0u32
+pub const BIG: u32 = 1u32
+pub const SMALL: u32 = 3u32
+pub const QUOTE: u32 = 4u32
+pub const BULLET: u32 = 5u32
+pub const NUMBER: u32 = 6u32
+pub const TODO: u32 = 7u32
+pub const DONE: u32 = 8u32
+pub const BOLD: u32 = 16u32
+pub const ITALIC: u32 = 32u32
+pub const LINK: u32 = 64u32
+pub const KEYBOARD: u32 = 128u32
+
+pub fn kind(format: u32) -> u32 { format & 15u32 }
+
+/// The button for headings goes from large to small, and then back to plain text.
+pub fn next_heading(format: u32) -> u32 { let k = kind(format); if k >= BIG && k < SMALL { k + 1u32 } else if k == SMALL { PLAIN } else { BIG } }
+
+pub fn note_of(b: Book, star: str) -> Option<u64> {
+    for i in 0..b.all.len() { if b.all[i].star == star { return .Some(i) } }
+    .None
+}
+
+pub fn text_of(b: Book, star: str) -> str { if note_of(b, star) is .Some(i) { b.all[i].text.clone() } else { "" } }
+
+/// The place of a star in the catalogue.
+pub fn find(s: starmap_navigator.App, star: str) -> Option<u64> {
+    for i in 0..s.catalog.stars.len() { if s.catalog.stars[i].id == star { return .Some(i) } }
+    .None
+}
+
+pub fn has(s: starmap_navigator.App, star: u64) -> bool { star < s.book.has.len() && s.book.has[star] }
+
+/// Whose note the editor should show now.
+pub fn wanted(s: starmap_navigator.App) -> Option<str> {
+    if s.tab != .Notes { return .None }
+    match s.book.page {
+        .Star => .Some(s.catalog.stars[s.selected].id.clone())
+        .Pad => .Some("")
+        .Lost => .Some(s.book.lost.clone())
+        .All => .None
+    }
+}
+
+/// What an empty note says.
+pub fn hint(s: starmap_navigator.App, star: str) -> str { if star.is_empty() { "Write anything here" } else { "Write about ${title(s, star)}" } }
+
+pub fn title(s: starmap_navigator.App, star: str) -> str {
+    if star.is_empty() { return "Scratchpad" }
+    if s.catalog.stars[s.selected].id == star { return starmap_navigator.panels.called(s, s.selected) }
+    if note_of(s.book, star) is .Some(i) { s.book.all[i].name.clone() } else { star.clone() }
+}
+
+/// The editor has another text now. An empty note is no note.
+pub fn put(mut s: starmap_navigator.App, star: str, text: str) {
+    let old = note_of(s.book, star)
+    let before: str = if old is .Some(i) { s.book.all[i].text.clone() } else { "" }
+    if before == text { return }
+    let place: Option<u64> = if star.is_empty() { .None } else { find(s, star) }
+    let name: str = if star.is_empty() { "Scratchpad" } else if place is .Some(p) { s.catalog.stars[p].name.clone() } else if old is .Some(i) { s.book.all[i].name.clone() } else { star.clone() }
+    if old is .Some(i) { let _ = s.book.all.remove(i) catch { NotFound { .. } => return } }
+    if !text.is_empty() { s.book.all.push(Note { star: star.clone(), name, text: text.clone(), at: s.wall }) }
+    if before.len() > text.len() * 2 + 200 { s.book.careful = true }
+    s.book.unsaved = true
+    if place is .Some(p) { mark(mut s, p, text) }
+}
+
+/// The mark on the map, and the words for the search.
+priv fn mark(mut s: starmap_navigator.App, star: u64, text: str) {
+    if s.book.has.is_empty() { s.book.has = Vec.filled(s.catalog.stars.len(), false) }
+    s.book.has[star] = !text.is_empty()
+    starmap_navigator.search.note(mut s.index, star, plain(text))
+}
+
+/// Takes over the notes from the file.
+pub fn fill(mut s: starmap_navigator.App, move all: Vec<Note>) {
+    s.book.all = move all
+    for i in 0..s.book.all.len() {
+        let id = s.book.all[i].star.clone()
+        let text = s.book.all[i].text.clone()
+        if find(s, id) is .Some(star) { mark(mut s, star, text) }
+    }
+}
+
+/// Goes to a note, wherever it is.
+pub fn show(mut s: starmap_navigator.App, star: str) -> Option<u64> {
+    s.book.linking = false
+    if star.is_empty() { s.book.page = .Pad; return .None }
+    let place = find(s, star)
+    if place.is_none() { s.book.lost = star.clone(); s.book.page = .Lost } else { s.book.page = .Star }
+    place
+}
+
+/// All notes, the newest first.
+pub fn newest(b: Book) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..b.all.len() { out.push(i) }
+    let at: Vec<i64> = [n.at for n in b.all]
+    out.sort_by { (a: u64, c: u64) -> Ordering => if at[a] != at[c] { at[c].cmp(at[a]) } else { c.cmp(a) } }
+    out
+}
+
+/// The words of a note without the signs of Markdown. Each paragraph keeps its line.
+pub fn plain(text: str) -> str {
+    let out = ""
+    let lines = std.text.split(text, "\n")
+    for i in 0..lines.len() {
+        let l = words_of(lines[i])
+        if l.is_empty() { continue }
+        if !out.is_empty() { out.push("\n") }
+        out.push(l)
+    }
+    out
+}
+
+/// The first line of a note, for the list.
+pub fn first_line(text: str) -> str {
+    let from: u64 = 0
+    for i in 0..=text.len() {
+        if i < text.len() && text.byte(i) != 10u8 { continue }
+        let l = words_of(text[from..i])
+        if !l.is_empty() { return shortened(l) }
+        from = i + 1
+    }
+    ""
+}
+
+/// At most two lines of a list, cut between words.
+priv fn shortened(l: str) -> str {
+    if l.len() <= 90 { return l.clone() }
+    for i in 0..90u64 { if l.byte(89 - i) == 32u8 { return "${l[0..89 - i]}…" } }
+    l.clone()
+}
+
+/// One line without what it begins with, and without the signs in it.
+priv fn words_of(line: str) -> str {
+    let l = std.text.trim(line)
+    if l == "<br>" { return "" }
+    let from: u64 = 0
+    for start in ["# ", "## ", "### ", "> ", "- [ ] ", "- [x] ", "- "] { if l.starts_with(start) { from = start.len(); break } }
+    if from == 0 {
+        let d: u64 = 0
+        while d < l.len() && l.byte(d) >= 48u8 && l.byte(d) <= 57u8 { d += 1 }
+        if d > 0 && d + 1 < l.len() && l.byte(d) == 46u8 && l.byte(d + 1) == 32u8 { from = d + 2 }
+    }
+    let out: Vec<u8> = []
+    let i = from
+    while i < l.len() {
+        let b = l.byte(i)
+        // A sign that the person typed.
+        if b == 92u8 && i + 1 < l.len() { out.push(l.byte(i + 1)); i += 2; continue }
+        if b == 42u8 || b == 91u8 { i += 1; continue }
+        // The address of a link.
+        if b == 93u8 { while i < l.len() && l.byte(i) != 41u8 { i += 1 }; i += 1; continue }
+        out.push(b)
+        i += 1
+    }
+    std.text.trim(std.text.from_utf8_lossy(out))
+}
+
+/// When something was changed, as a person would say it.
+pub fn when(at: i64, now: i64, zone: i64) -> str {
+    let then = std.time.at_offset(std.time.Timestamp { ns: at * 1000000000 }, zone)
+    let days = std.time.days_from_civil(std.time.at_offset(std.time.Timestamp { ns: now * 1000000000 }, zone).date) - std.time.days_from_civil(then.date)
+    if days == 0 { return std.time.format_civil(then, "%H:%M") }
+    if days == 1 { return "yesterday" }
+    std.text.trim(std.time.format_civil(then, "%e %b %Y"))
+}

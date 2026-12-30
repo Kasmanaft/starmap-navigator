@@ -1,0 +1,31 @@
+/// How the star list sorts and scrolls.
+namespace starmap_navigator.stars
+
+test "names are sorted as a person would" {
+    let names: [str] = ["GJ 1002", "gj 65 B", "GJ 65 A", "Wolf 359", "** BRG 23A", "alpha Centauri", "2MASS J04390101", "GJ 065 C", "Barnard's Star"]
+    let r = ranks(names)
+    let order: Vec<str> = Vec.filled(names.len(), "")
+    for i in 0..names.len() { order[r[i].to_u64()] = names[i].clone() }
+    assert std.text.join(order, ", ") == "2MASS J04390101, alpha Centauri, Barnard's Star, ** BRG 23A, GJ 65 A, gj 65 B, GJ 065 C, GJ 1002, Wolf 359"
+}
+
+test "the list scrolls only as far as it must, and never past its ends" {
+    let l = List { rows: [i for i in 0..100u64] }
+    assert most(100, 300.0) == 2700.0 && most(3, 300.0) == 0.0
+    show(mut l, 5, 300.0)
+    assert l.at == 0.0
+    show(mut l, 12, 300.0)
+    assert l.at == 90.0
+    show(mut l, 2, 300.0)
+    assert l.at == 60.0
+    show(mut l, 99, 300.0)
+    assert l.at == 2700.0
+    bring(mut l, 40, 300.0)
+    // A few rows above it are visible as well.
+    assert l.at == 1110.0
+    bring(mut l, 42, 300.0)
+    assert l.at == 1110.0
+    bring(mut l, 0, 300.0)
+    assert l.at == 0.0
+    assert row_of(l, 7) == .Some(7) && row_of(l, 100).is_none()
+}

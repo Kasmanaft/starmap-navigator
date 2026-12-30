@@ -1,0 +1,220 @@
+/// Travel: from where to where, with which hops, and in which ship. Everything is worked out again after each change.
+namespace starmap_navigator.travel
+
+pub const LEAST_HOP: f32 = 4.0
+pub const MOST_HOP: f32 = 30.0
+pub const MOST_PAUSE: f32 = 100.0
+/// The room that one stop needs in the strip, in points.
+pub const STOP_WIDE: f32 = 150.0
+
+/// The kinds of stops. The first one is any object. Of the others, more than one can be on.
+pub const KINDS: u64 = 6
+
+pub fn kind_name(kind: u64) -> str {
+    match kind { 0 => "Any object", 1 => "Red dwarfs", 2 => "Orange dwarfs", 3 => "White dwarfs", 4 => "Brown dwarfs", _ => "With planets" }
+}
+
+/// The steps of the speed slider. Finer near light speed, where the time on board changes most.
+pub fn speeds() -> Vec<f64> { [0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 0.99, 0.999, 0.9999, 1.0] }
+
+/// The steps for speeding up, in Earth gravities. The last one, 0, means at once.
+pub fn pushes() -> Vec<f64> { [0.01, 0.02, 0.03, 0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 0.0] }
+
+pub struct Travel {
+    pub from: u64 = 0
+    pub to: Option<u64> = .None
+    pub hop: f32 = 10.0
+    /// One bit for each kind of stop that is on.
+    pub kinds: u32 = 1u32
+    pub goal: starmap_navigator.route.Goal = .FewestHops
+    pub route: Option<starmap_navigator.route.Route> = .None
+    /// The smallest hop limit that connects `from` and `to`. Worked out when it is needed, because it takes longest.
+    pub least: Option<f32> = .None
+    pub drive: starmap_navigator.engine.Drive = starmap_navigator.engine.Drive {}
+    /// Years at each star on the way.
+    pub pause: f32 = 0.0
+    /// What was typed into the speed field, and whether it is no speed.
+    pub typed: str = ""
+    pub wrong: bool = false
+    /// The stars of the flight: the route, or straight to the selected star when there is none.
+    pub stops: Vec<u64> = []
+    /// Light years of each hop, and the clocks at its end.
+    pub hops: Vec<f64> = []
+    pub arrivals: Vec<starmap_navigator.engine.Trip> = []
+    /// How far a long strip of stops is moved, in stops.
+    pub moved: f32 = 0.0
+    pub engine_open: bool = false
+    /// How many hops lead to each star. Only while reach is on.
+    pub reach: Option<starmap_navigator.reach.Reach> = .None
+    /// Stars that need more hops are hidden. `.None` shows all, also those that no hop leads to.
+    pub up_to: Option<u64> = .None
+}
+
+/// Whether a star may be a stop.
+pub fn allows(kinds: u32, group: u64, planets: bool) -> bool {
+    if kinds & 1u32 != 0u32 { return true }
+    let own: u32 = match group { 0 => 2u32, 1 => 4u32, 4 => 8u32, 5 => 16u32, _ => 0u32 }
+    kinds & own != 0u32 || (kinds & 32u32 != 0u32 && planets)
+}
+
+/// Switches one kind. "Any object" goes alone, and comes back when nothing else is on.
+pub fn switched(kinds: u32, kind: u64) -> u32 {
+    if kind == 0 { return 1u32 }
+    let now = (kinds & 0xfffffffeu32) ^ (1u32 << kind.to_u32())
+    if now == 0u32 { 1u32 } else { now }
+}
+
+pub fn allowed(s: starmap_navigator.App) -> Vec<bool> {
+    let kinds = s.travel.kinds
+    [allows(kinds, m.group, m.planets) for m in s.marks]
+}
+
+pub fn places(s: starmap_navigator.App) -> Vec<math.Vec3> { [m.at for m in s.marks] }
+
+/// Works the route out. `moved_ends` when from, to or the allowed stops are new.
+pub fn plan(mut s: starmap_navigator.App, moved_ends: bool) {
+    if moved_ends { s.travel.least = .None }
+    s.travel.route = .None
+    s.travel.moved = 0.0
+    if s.travel.to is .Some(to) {
+        let at = places(s)
+        let stop = allowed(s)
+        let from = s.travel.from
+        let hop = s.travel.hop
+        if s.travel.goal == .SmallestHops {
+            let least = s.travel.least ?? starmap_navigator.route.smallest_limit(at, stop, from, to)
+            s.travel.least = .Some(least)
+            s.travel.route = starmap_navigator.route.gentle(at, stop, from, to, hop, least)
+        } else {
+            s.travel.route = starmap_navigator.route.find(at, stop, from, to, hop, s.travel.goal)
+            if s.travel.route.is_none() && s.travel.least.is_none() { s.travel.least = .Some(starmap_navigator.route.smallest_limit(at, stop, from, to)) }
+        }
+    }
+    show_way(mut s)
+    fly(mut s)
+}
+
+/// The route is on the map, but not while the expansion is.
+pub fn show_way(mut s: starmap_navigator.App) {
+    s.way.clear()
+    if starmap_navigator.planner.is_on(s) { return }
+    if s.travel.route is .Some(r) { s.way = r.path.clone() }
+}
+
+/// The stars of the route. None when there is no way.
+priv fn path(s: starmap_navigator.App) -> Vec<u64> { if s.travel.route is .Some(r) { r.path.clone() } else { [] } }
+
+/// Works the clocks out: for the route, or for the straight flight to the selected star.
+pub fn fly(mut s: starmap_navigator.App) {
+    s.travel.stops = if s.travel.to.is_some() { path(s) } else if s.selected != s.travel.from { [s.travel.from, s.selected] } else { [] }
+    s.travel.hops.clear()
+    for i in 1..s.travel.stops.len() { s.travel.hops.push(starmap_navigator.distance(s, s.travel.stops[i - 1], s.travel.stops[i]).to_f64()) }
+    s.travel.arrivals = starmap_navigator.engine.arrivals(s.travel.drive, s.travel.hops, s.travel.pause.to_f64())
+}
+
+/// Counts the hops from the selected star again, if reach is on.
+pub fn spread(mut s: starmap_navigator.App) {
+    if s.travel.reach.is_none() { return }
+    s.travel.reach = .Some(starmap_navigator.reach.spread(places(s), allowed(s), s.selected, s.travel.hop))
+}
+
+/// Whether the reach slider hides this star.
+pub fn hides(s: starmap_navigator.App, star: u64) -> bool {
+    let .Some(most) = s.travel.up_to else { return false }
+    let .Some(r) = s.travel.reach else { return false }
+    r.hops[star].to_u64() > most
+}
+
+/// The hop limit to offer when there is no route: the next step of the slider that works.
+pub fn enough(least: f32) -> f32 { std.f32.ceil(least * 2.0) / 2.0 }
+
+/// The speed that is really flown. A ship that must speed up never reaches light speed.
+pub fn cruise(d: starmap_navigator.engine.Drive) -> f64 { if d.push > 0.0 && d.speed > 0.999999 { 0.999999 } else { d.speed } }
+
+pub fn speed_name(d: starmap_navigator.engine.Drive) -> str {
+    let b = cruise(d)
+    if b >= 1.0 { "light speed" } else { "${starmap_navigator.facts.number(b)} of light speed" }
+}
+
+/// The same in the short way of physicists, where c is the speed of light.
+pub fn speed_sign(d: starmap_navigator.engine.Drive) -> str { "${starmap_navigator.facts.number(cruise(d))} c" }
+
+/// Only light can fly like this, and the app says so.
+pub fn is_light(d: starmap_navigator.engine.Drive) -> bool { cruise(d) >= 1.0 }
+
+/// Where a value lies between the steps of a slider.
+pub fn between(steps: [f64], x: f64) -> f32 {
+    for i in 1..steps.len() {
+        if x < steps[i] { return std.f32.max(0.0, i.to_f32() - 1.0 + ((x - steps[i - 1]) / (steps[i] - steps[i - 1])).to_f32()) }
+    }
+    (steps.len() - 1).to_f32()
+}
+
+pub fn type_speed(mut s: starmap_navigator.App, text: str) {
+    s.travel.typed = text.clone()
+    let x = std.num.parse_f64(std.text.replace(std.text.trim(text), ",", ".")) catch { std.Malformed { .. } => 0.0 }
+    let good = x >= 0.05 && x <= 1.0
+    s.travel.wrong = !good && !text.is_empty()
+    if !good { return }
+    s.travel.drive = starmap_navigator.engine.Drive { speed: x, ..s.travel.drive }
+    fly(mut s)
+}
+
+pub fn set_drive(mut s: starmap_navigator.App, d: starmap_navigator.engine.Drive) {
+    s.travel.drive = d
+    s.travel.typed = ""
+    s.travel.wrong = false
+    fly(mut s)
+}
+
+/// Two decimals under 10 years, one under 100, none above.
+pub fn years(x: f64) -> str {
+    if x < 0.005 { "0" } else if x < 9.995 { std.text.fmt_f64_fixed(x, 2) } else if x < 99.95 { std.text.fmt_f64_fixed(x, 1) } else { starmap_navigator.facts.grouped(std.f64.round(x).to_u64()) }
+}
+
+/// How many years less the crew ages. With whole years on both sides, it fits what one would work out from them.
+pub fn younger(t: starmap_navigator.engine.Trip) -> f64 {
+    let less = t.outside - t.on_board
+    if t.on_board >= 99.95 && less >= 10.0 { std.f64.round(t.outside) - std.f64.round(t.on_board) } else { less }
+}
+
+/// The hops that are too short for the cruising speed: how many, and the lowest top speed.
+pub fn slow_hops(s: starmap_navigator.App) -> (u64, f64) {
+    let count: u64 = 0
+    let least: f64 = 1.0
+    let want = cruise(s.travel.drive)
+    for i in 0..s.travel.arrivals.len() {
+        let top = s.travel.arrivals[i].top_speed
+        if top < want - 0.0000005 {
+            count += 1
+            least = std.f64.min(least, top)
+        }
+    }
+    (count, least)
+}
+
+/// Which stops the strip shows, and the middle of each one.
+/// `wide` is the room of one stop.
+pub struct Strip { pub first: u64, pub at: Vec<f32>, pub wide: f32 }
+
+/// All stops with room in proportion to their hops, or as many as fit, from `moved` on.
+pub fn strip(hops: [f64], w: f32, moved: f32, wide: f32 = STOP_WIDE) -> Strip {
+    let half = wide * 0.5
+    let room = w - wide
+    let out: Vec<f32> = [half]
+    let rest = room - hops.len().to_f32() * wide
+    if rest >= 0.0 {
+        let sum: f64 = 0.0
+        for i in 0..hops.len() { sum += hops[i] }
+        let x = half
+        for i in 0..hops.len() {
+            x += wide + rest * (hops[i] / std.f64.max(sum, 0.000001)).to_f32()
+            out.push(x)
+        }
+        return Strip { first: 0, at: out, wide }
+    }
+    let fit = std.num.max((std.f32.max(room, 0.0) / wide).to_u64(), 1)
+    let first = std.num.min(std.f32.max(moved, 0.0).to_u64(), hops.len() - fit)
+    for i in 1..=fit { out.push(half + room / fit.to_f32() * i.to_f32()) }
+    Strip { first, at: out, wide }
+}

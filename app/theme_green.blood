@@ -1,0 +1,547 @@
+/// Green: the console of an old freighter in space. A green screen behind thick glass, and beside it a casing with large keys.
+/// All drawings are our own, with no signs or names from any film.
+namespace starmap_navigator.theme_green
+
+/// The casing with the keys at the left.
+const CASE: f32 = 252.0
+const KEYS_LEFT: f32 = 18.0
+const KEYS_WIDE: f32 = 228.0
+/// Room for the window's own three buttons.
+const TOP: f32 = 44.0
+const GAP: f32 = 8.0
+/// From the edges of the window to the screen.
+const SCREEN_X: f32 = 272.0
+const SCREEN_Y: f32 = 20.0
+const FRAME: f32 = 22.0
+/// The rows of the screen: title, map, stops, search. Lines of 2 points are between them.
+const HEAD: f32 = 54.0
+const STOPS: f32 = 166.0
+const COMMAND: f32 = 46.0
+/// The way to the expansion and back, at the right end of that line.
+const AWAY: f32 = 112.0
+const FACTS: f32 = 356.0
+/// The two sliders under the facts.
+const SLIDERS: f32 = 78.0
+const STAR_TALL: f32 = 330.0
+/// The gauge for the radius, at the lower left of the map.
+const GAUGE: f32 = 188.0
+
+/// The strongest light of the screen.
+pub const BRIGHT: ui.Color = ui.Color.srgb(214, 255, 224, 1.0)
+const GROUND: ui.Color = ui.Color.srgb(3, 16, 8, 1.0)
+const LIGHT: ui.Color = ui.Color.srgb(124, 255, 160, 1.0)
+const HALF: ui.Color = ui.Color.srgb(79, 203, 124, 1.0)
+const DIM: ui.Color = ui.Color.srgb(31, 122, 66, 1.0)
+const AMBER: ui.Color = ui.Color.srgb(255, 180, 46, 1.0)
+const BURNT: ui.Color = ui.Color.srgb(26, 16, 0, 1.0)
+const CASING: ui.Color = ui.Color.srgb(35, 38, 31, 1.0)
+const GROOVE: ui.Color = ui.Color.srgb(18, 20, 15, 1.0)
+const CREAM: ui.Color = ui.Color.srgb(237, 230, 204, 1.0)
+const COAL: ui.Color = ui.Color.srgb(27, 29, 23, 1.0)
+/// A key that is off, and the words on it.
+pub const KEY: ui.Color = ui.Color.srgb(59, 63, 53, 1.0)
+pub const KEY_INK: ui.Color = ui.Color.srgb(213, 210, 192, 1.0)
+
+pub fn theme() -> starmap_navigator.theme.Theme {
+    let all = starmap_navigator.theme.faces(.Green)
+    let one = all.plain
+    starmap_navigator.theme.Theme {
+        id: .Green, dark: true, face: starmap_navigator.theme.Faces { plain: one, medium: one, strong: one, mono: one, mono_strong: one, title: all.title }
+        ground: GROUND, panel: GROUND, base: GROUND, line: DIM, faint_line: ui.Color.srgb(17, 70, 38, 1.0)
+        text: LIGHT, quiet: HALF, label: LIGHT
+        accent: LIGHT, on_accent: GROUND, route: AMBER, on_route: BURNT, route_line: DIM
+        reach: [ui.Color.srgb(244, 255, 232, 1.0), ui.Color.srgb(196, 250, 110, 1.0), ui.Color.srgb(88, 222, 112, 1.0), ui.Color.srgb(22, 168, 136, 1.0), ui.Color.srgb(24, 118, 158, 1.0)]
+        lost: ui.Color.srgb(74, 120, 92, 1.0), outline: DIM
+        ring: HALF, ring_alpha: 0.34, drop_alpha: 0.20, planet_ring: ui.Color.srgb(185, 255, 203, 1.0)
+        tones: [
+            HALF, LIGHT, ui.Color.srgb(185, 255, 203, 1.0), ui.Color.srgb(240, 255, 244, 1.0)
+            ui.Color.srgb(155, 232, 180, 1.0), ui.Color.srgb(47, 154, 88, 1.0), ui.Color.srgb(60, 127, 84, 1.0)
+        ]
+        flat: true, shapes: true, glow: false, mark: .Cross, radius: 0.0, round: false, rows: .Bars, facts: .Leaders, dot: 5.0, metro: false
+        title_size: 32.0, title_ink: LIGHT, name_most: 40.0, name_least: 24.0
+        look: .Tube, caps: true, edge: 2.0, label_size: 12.5, label_main: 15.1, label_tall: 21.0, mark_size: 25.0, boxed: true
+    }
+}
+
+/// The casing with its printed words.
+pub fn case() -> starmap_navigator.theme.Theme {
+    let all = starmap_navigator.theme.faces(.Green)
+    let print = ui.Color.srgb(230, 226, 207, 1.0)
+    starmap_navigator.theme.Theme {
+        face: starmap_navigator.theme.Faces { plain: all.medium, medium: all.medium, strong: all.strong, mono: all.strong, mono_strong: all.strong, title: all.strong }
+        ground: CASING, panel: CASING, base: CASING, line: GROOVE, faint_line: GROOVE, outline: GROOVE, route_line: GROOVE
+        text: print, quiet: ui.Color.srgb(190, 187, 168, 1.0), label: print, title_ink: print
+        accent: CREAM, on_accent: COAL, look: .Keys, caps: false
+        ..theme()
+    }
+}
+
+pub fn search() -> ui.Id { ui.key("root").child("all").child("screen").child("command").child("search") }
+
+/// The map in a window of this size.
+priv fn room(s: starmap_navigator.App, w: f32, h: f32) -> ui.Size {
+    ui.Size { w: w - SCREEN_X - FRAME - (if starmap_navigator.theme.has_side(s, w) { FACTS + 2.0 } else { 0.0 }), h: h - SCREEN_Y - FRAME - HEAD - STOPS - COMMAND - 6.0 }
+}
+
+/// Whether the engine and the selected star have room above each other.
+pub fn both(s: starmap_navigator.App, h: f32) -> bool { room(s, 0.0, h).h - SLIDERS - 2.0 - starmap_navigator.panels.ENGINE_LARGE >= starmap_navigator.theme.star_needs(s, STAR_TALL) }
+
+/// The star list lies over the left part of the map.
+pub fn drawer(window: ui.Size) -> ui.Size { ui.Size { w: std.f32.min(470.0, window.w - SCREEN_X - FRAME - FACTS - 2.0), h: window.h - SCREEN_Y - FRAME - HEAD - STOPS - COMMAND - 6.0 } }
+
+/// On a small map, the arcs of the gauge would lie over the stars. Then only its number and slider are left, below the ball.
+priv fn is_tight(size: ui.Size) -> bool { size.w < 640.0 || size.h < 430.0 }
+
+pub fn place(size: ui.Size) -> starmap_navigator.sky.Place {
+    if is_tight(size) {
+        let tall = size.h - 56.0
+        return starmap_navigator.sky.Place { x: size.w * 0.5, y: tall * 0.5 + 4.0, reach: std.f32.min(size.w * 0.44, tall * 0.455), area: ui.Rect.new(10.0, 10.0, size.w - 20.0, size.h - 20.0) }
+    }
+    starmap_navigator.sky.Place { x: size.w * 0.53, y: size.h * 0.5, reach: std.f32.min(size.w * 0.40, size.h * 0.445), area: ui.Rect.new(10.0, 10.0, size.w - 20.0, size.h - 20.0) }
+}
+
+/// The gauge for the radius.
+pub fn covered(size: ui.Size) -> Vec<ui.Rect> { let tall: f32 = if is_tight(size) { 80.0 } else { 186.0 }; [ui.Rect.new(12.0, size.h - tall, GAUGE + 24.0, tall)] }
+
+/// A measuring grid with marks at the edges, and a ball of wires around the centre.
+pub fn grid(mut out: Vec<ui.engine.TriInst>, t: starmap_navigator.theme.Theme, view: starmap_navigator.sky.Turned, p: starmap_navigator.sky.Place, size: ui.Size, radius: f32) {
+    let step: f32 = 48.0
+    let x = p.x - std.f32.floor(p.x / step) * step
+    while x < size.w {
+        starmap_navigator.sky.line(mut out, x, 0.0, x, size.h, 1.0, t.ring, 0.09)
+        starmap_navigator.sky.line(mut out, x, 0.0, x, 8.0, 1.0, t.quiet, 1.0)
+        starmap_navigator.sky.line(mut out, x, size.h - 8.0, x, size.h, 1.0, t.quiet, 1.0)
+        x += step
+    }
+    let y = p.y - std.f32.floor(p.y / step) * step
+    while y < size.h {
+        starmap_navigator.sky.line(mut out, 0.0, y, size.w, y, 1.0, t.ring, 0.09)
+        starmap_navigator.sky.line(mut out, 0.0, y, 8.0, y, 1.0, t.quiet, 1.0)
+        starmap_navigator.sky.line(mut out, size.w - 8.0, y, size.w, y, 1.0, t.quiet, 1.0)
+        y += step
+    }
+    for i in 0..4u64 {
+        let (s, c) = std.f32.sin_cos(i.to_f32() * 0.7853982)
+        let last = view.near(math.Vec3.new(c * radius, s * radius, 0.0))
+        for k in 1..=72u64 {
+            let (up, flat) = std.f32.sin_cos(k.to_f32() * 0.08726646)
+            let next = view.near(math.Vec3.new(flat * c * radius, flat * s * radius, up * radius))
+            starmap_navigator.sky.line(mut out, last.x, last.y, next.x, next.y, 1.0, t.ring, 0.22)
+            last = next
+        }
+    }
+}
+
+pub fn window(s: starmap_navigator.App, mut v: ui.View<starmap_navigator.Msg>) {
+    let t = theme()
+    let (w, h) = (v.width(), v.height())
+    let root = v.style(ui.Style { bg: .Some(CASING), color: .Some(t.text) })
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
+        v.stack("tube", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.decorative()
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(SCREEN_X - 8.0, SCREEN_Y - 8.0, w - SCREEN_X - FRAME + 16.0, h - SCREEN_Y - FRAME + 16.0), fill: ui.Color.srgb(12, 14, 10, 1.0), radius: 36.0, border_w: 2.0, border_color: ui.Color.srgb(69, 73, 61, 1.0) })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(SCREEN_X, SCREEN_Y, w - SCREEN_X - FRAME, h - SCREEN_Y - FRAME), fill: GROUND, radius: 28.0 })
+        }
+        v.row("all", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("case", ui.Box { w: .Fixed { pt: SCREEN_X }, h: .Fill }) { mut v =>
+                v.row("top", ui.Box { w: .Fill, h: .Fixed { pt: TOP } }) { mut _v => }
+                starmap_navigator.panels.title_bar(mut v)
+                v.scroll("keys", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: KEYS_LEFT, top: 0.0, right: SCREEN_X - KEYS_LEFT - KEYS_WIDE, bottom: 6.0 } }) { mut v => keys(s, h, mut v) }
+            }
+            v.col("screen", ui.Box { w: .Fixed { pt: w - SCREEN_X - FRAME }, h: .Fill, pad: ui.Insets { left: 0.0, top: SCREEN_Y, right: 0.0, bottom: FRAME } }) { mut v => screen(s, t, w, h, mut v) }
+        }
+        if s.list.open {
+            v.col("drawer-place", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: SCREEN_X, top: SCREEN_Y + HEAD + 2.0, right: 0.0, bottom: 0.0 } }) { mut v => starmap_navigator.panels.drawer(s, t, drawer(ui.Size { w, h }), mut v) }
+        }
+        if s.searching && !s.query.is_empty() {
+            v.col("results-over", ui.Box { w: .Hug, h: .Fill, justify: .End, pad: ui.Insets { left: SCREEN_X + 160.0, top: 0.0, right: 0.0, bottom: FRAME + COMMAND + 4.0 } }) { mut v => starmap_navigator.panels.results(s, t, 480.0, mut v) }
+        }
+        v.stack("glass", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.decorative()
+            v.tris(glass(SCREEN_X, SCREEN_Y, w - SCREEN_X - FRAME, h - SCREEN_Y - FRAME).view_of())
+        }
+        if s.settings { starmap_navigator.panels.settings(s, t, mut v) } else { starmap_navigator.panels.ring(s, t, mut v) }
+    }
+}
+
+/// The fine dark lines of an old screen, and the shadow at its edges.
+priv fn glass(x: f32, y: f32, w: f32, h: f32) -> Vec<ui.engine.TriInst> {
+    let r: f32 = 28.0
+    let out: Vec<ui.engine.TriInst> = Vec.with_capacity((h / 3.0).to_u64() * 2 + 128)
+    let dark = ui.Color.srgb(0, 0, 0, 1.0)
+    for i in 0..(h / 3.0).to_u64() {
+        let at = i.to_f32() * 3.0
+        let edge = std.f32.max(0.0, r - std.f32.min(at + 0.5, h - at - 0.5))
+        let short = r - std.f32.sqrt(std.f32.max(0.0, r * r - edge * edge))
+        starmap_navigator.sky.block(mut out, x + short, y + at, w - short * 2.0, 1.0, dark.with_alpha(0.17))
+    }
+    let deep: f32 = 70.0
+    // Around the corners, the same steps outside and inside.
+    let outer: Vec<f32> = []
+    let inner: Vec<f32> = []
+    for corner in 0..4u64 {
+        let (cx, cy): (f32, f32) = match corner { 0 => (x + w - r, y + h - r), 1 => (x + r, y + h - r), 2 => (x + r, y + r), _ => (x + w - r, y + r) }
+        let (ix, iy): (f32, f32) = match corner { 0 => (x + w - deep, y + h - deep), 1 => (x + deep, y + h - deep), 2 => (x + deep, y + deep), _ => (x + w - deep, y + deep) }
+        for i in 0..=8u64 {
+            let (s, c) = std.f32.sin_cos((corner.to_f32() + i.to_f32() / 8.0) * 1.5707963)
+            outer.push(cx + c * r)
+            outer.push(cy + s * r)
+            inner.push(ix + c * 6.0 - 6.0 * (if corner == 0 || corner == 3 { 1.0 } else { -1.0 }))
+            inner.push(iy + s * 6.0 - 6.0 * (if corner < 2 { 1.0 } else { -1.0 }))
+        }
+    }
+    let n = outer.len() / 2
+    let (from, to) = (dark.with_alpha(0.42), dark.with_alpha(0.0))
+    let sharp = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA
+    for i in 0..n {
+        let k = (i + 1) % n
+        out.push(ui.engine.tri_inst(outer[i * 2], outer[i * 2 + 1], outer[k * 2], outer[k * 2 + 1], inner[k * 2], inner[k * 2 + 1], from, from, to, 1.0, ui.engine.NO_CLIP, sharp))
+        out.push(ui.engine.tri_inst(outer[i * 2], outer[i * 2 + 1], inner[k * 2], inner[k * 2 + 1], inner[i * 2], inner[i * 2 + 1], from, to, to, 1.0, ui.engine.NO_CLIP, sharp))
+    }
+    out
+}
+
+/// A line of light between two parts of the screen.
+priv fn wire(mut v: ui.View<starmap_navigator.Msg>, key: str, lying: bool) {
+    let st = v.style(ui.Style { bg: .Some(DIM) })
+    let thin: ui.Sizing = .Fixed { pt: 2.0 }
+    v.rect(key, ui.Box { w: if lying { .Fill } else { thin }, h: if lying { thin } else { .Fill }, style: st })
+}
+
+priv fn screen(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, w: f32, h: f32, mut v: ui.View<starmap_navigator.Msg>) {
+    let side = starmap_navigator.theme.has_side(s, w)
+    let map = room(s, w, h)
+    let wide = w - SCREEN_X - FRAME
+    head(s, t, wide, mut v)
+    wire(mut v, "under-head", true)
+    v.row("body", ui.Box { w: .Fill, h: .Fixed { pt: map.h } }) { mut v =>
+        starmap_navigator.map.view(s, t, map, mut v) { mut v =>
+            gauge(s, t, map, mut v)
+            if !side { starmap_navigator.panels.unfold(t, mut v) }
+            starmap_navigator.panels.shelf_on_map(s, t, map, mut v)
+        }
+        if side {
+            wire(mut v, "right-of-map", false)
+            v.col("right", ui.Box { w: .Fixed { pt: FACTS }, h: .Fill }) { mut v =>
+                let tall = starmap_navigator.panels.ENGINE_LARGE
+                let rest = map.h - SLIDERS - 2.0
+                let both = both(s, h)
+                if both || !s.travel.engine_open { v.col("star", ui.Box { w: .Fill, h: .Fill }) { mut v => starmap_navigator.panels.selected(s, t, FACTS, mut v, rest < 400.0, if s.travel.engine_open { rest - tall } else { rest }) } }
+                if both && s.travel.engine_open { wire(mut v, "over-engine", true) }
+                if s.travel.engine_open { starmap_navigator.panels.engine(s, t, FACTS, if both { tall } else { rest }, mut v) }
+                wire(mut v, "over-sliders", true)
+                sliders(s, t, mut v)
+            }
+        }
+    }
+    wire(mut v, "over-stops", true)
+    v.col("stops", ui.Box { w: .Fill, h: .Fixed { pt: STOPS }, gap: 6.0, pad: ui.Insets { left: 26.0, top: 8.0, right: 26.0, bottom: 2.0 } }) { mut v => if s.planner.open { spread(s, t, wide - 52.0, mut v) } else { stops(s, t, wide - 52.0, mut v) } }
+    wire(mut v, "over-command", true)
+    v.row("command", ui.Box { w: .Fill, h: .Fixed { pt: COMMAND }, align: .Center, gap: 6.0, pad: ui.Insets { left: 28.0, top: 0.0, right: 28.0, bottom: 0.0 } }) { mut v =>
+        v.row("what", ui.Box { w: .Fixed { pt: 138.0 } }) { mut v => starmap_navigator.panels.words(mut v, "text", "FIND A STAR >", 17.0, t.face.plain, t.text) }
+        starmap_navigator.panels.search(s, t, "search", "type any name, like Proxima or GJ 551", wide - 56.0 - 144.0 - AWAY, 36.0, mut v)
+        v.row("away", ui.Box { w: .Fixed { pt: AWAY - 6.0 }, justify: .End }) { mut v => if s.planner.open { starmap_navigator.panels.back(t, mut v) } else { starmap_navigator.panels.expand(t, mut v) } }
+    }
+}
+
+priv fn head(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, wide: f32, mut v: ui.View<starmap_navigator.Msg>) {
+    let narrow = wide < 900.0
+    v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: HEAD }, align: .Center, gap: 18.0, pad: ui.Insets { left: 26.0, top: 4.0, right: 26.0, bottom: 0.0 } }) { mut v =>
+        v.row("title", ui.Box { w: .Hug }) { mut v => starmap_navigator.panels.words(mut v, "name", "STARMAP NAVIGATOR", if narrow { 26.0 } else { t.title_size }, t.face.title, t.title_ink) }
+        v.row("centre", ui.Box { w: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
+            starmap_navigator.panels.words(mut v, "what", "CENTRE", 14.0, t.face.plain, t.quiet)
+            starmap_navigator.panels.words(mut v, "name", starmap_navigator.panels.caps(t, starmap_navigator.panels.called(s, s.centre)), 14.0, t.face.plain, t.text)
+            if s.centre != s.sun { starmap_navigator.panels.travel_link(mut v, t, "home", "Back to the Sun", .Centre { star: s.sun }) }
+        }
+        v.row("shown", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            if !narrow { starmap_navigator.panels.words(mut v, "what", "OBJECTS", 14.0, t.face.plain, t.quiet) }
+            starmap_navigator.panels.words(mut v, "n", "${starmap_navigator.facts.grouped(s.shown)} OF ${starmap_navigator.facts.grouped(s.inside)}", 14.0, t.face.plain, t.text)
+        }
+        starmap_navigator.panels.button(mut v, t, "shapes", "Own shapes", .Hug, s.shapes, .Shapes)
+        v.describe_label("Each type has its own shape")
+        v.describe_switch(s.shapes)
+        starmap_navigator.panels.shelf_button(s, t, mut v)
+    }
+    starmap_navigator.panels.title_bar(mut v)
+}
+
+/// The radius: five arcs that light up one after the other, the number and a slider.
+priv fn gauge(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, map: ui.Size, mut v: ui.View<starmap_navigator.Msg>) {
+    v.col("radius-place", ui.Box { w: .Hug, h: .Fill, justify: .End, pad: ui.Insets { left: 24.0, top: 0.0, right: 0.0, bottom: 10.0 } }) { mut v =>
+        v.col("radius", ui.Box { w: .Fixed { pt: GAUGE }, gap: 0.0 }) { mut v =>
+            if !is_tight(map) { v.stack("arcs", ui.Box { w: .Fixed { pt: GAUGE }, h: .Fixed { pt: 96.0 } }) { mut v =>
+                v.decorative()
+                let out: Vec<ui.engine.TriInst> = []
+                let (x, y): (f32, f32) = (94.0, 90.0)
+                for i in 0..5u64 {
+                    let on = ui.clamp01((s.zoom - i.to_f32() * 20.0) / 20.0)
+                    let r = 17.0 * (i + 1).to_f32()
+                    // In two halves, with a gap at the top.
+                    let gap = 1.6 / r
+                    starmap_navigator.sky.arc(mut out, x, y, r, -2.563, -1.5708 - gap, 7.0, t.accent, 0.24 + 0.76 * on, 12)
+                    starmap_navigator.sky.arc(mut out, x, y, r, -1.5708 + gap, -0.5788, 7.0, t.accent, 0.24 + 0.76 * on, 12)
+                }
+                out.push(ui.engine.tri_solid(x - 8.0, y + 5.0, x, y - 8.0, x + 8.0, y + 5.0, t.route, 1.0, ui.engine.NO_CLIP, 0u32))
+                v.tris(out.view_of())
+            } }
+            v.row("number", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center }) { mut v =>
+                v.row("what", ui.Box { w: .Fill }) { mut v => starmap_navigator.panels.words(mut v, "text", "RADIUS", 14.0, t.face.plain, t.quiet) }
+                starmap_navigator.panels.radius_number(s, t, "n", 34.0, 34.0, t.face.title, mut v)
+                v.row("unit", ui.Box { w: .Hug, pad: ui.Insets { left: 10.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => starmap_navigator.panels.words(mut v, "text", "LY", 34.0, t.face.title, t.text) }
+            }
+            starmap_navigator.panels.slider(mut v, t, "slider", "Radius in light years", s.radius, starmap_navigator.panels.radius_track(s, t.accent), GAUGE) { ly => .Radius { ly } }
+        }
+    }
+    v.col("warning-place", ui.Box { w: .Fixed { pt: map.w - 12.0 }, h: .Fill, justify: .End, pad: ui.Insets { left: GAUGE + 44.0, top: 0.0, right: 0.0, bottom: 12.0 } }) { mut v => starmap_navigator.panels.radius_warning(s, t, 13.0, mut v) }
+}
+
+priv fn sliders(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, mut v: ui.View<starmap_navigator.Msg>) {
+    let wide = FACTS - 40.0
+    v.col("sliders", ui.Box { w: .Fill, h: .Fixed { pt: SLIDERS }, gap: 2.0, justify: .Center, pad: ui.Insets { left: 20.0, top: 0.0, right: 20.0, bottom: 0.0 } }) { mut v =>
+        starmap_navigator.panels.longest(s, t, wide, 100.0, mut v)
+        v.row("ship", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: 28.0 }, gap: 12.0, align: .Center }) { mut v =>
+            v.row("what", ui.Box { w: .Fixed { pt: 100.0 } }) { mut v => starmap_navigator.panels.words(mut v, "text", "SHIP SPEED", 14.0, t.face.plain, t.quiet) }
+            starmap_navigator.panels.speed_slider(mut v, s, t, "slider", wide - 100.0 - 66.0 - 24.0)
+            v.row("value", ui.Box { w: .Fixed { pt: 66.0 }, justify: .End }) { mut v => v.row("end", ui.Box { w: .Hug }) { mut v => starmap_navigator.panels.words(mut v, "text", starmap_navigator.travel.speed_sign(s.travel.drive), 14.0, t.face.plain, t.route) } }
+        }
+    }
+}
+
+/// The room of one stop. The letters are wider than in the other themes.
+const STOP_WIDE: f32 = 188.0
+
+priv fn stops(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, w: f32, mut v: ui.View<starmap_navigator.Msg>) {
+    let lost = s.travel.to.is_some() && s.travel.route.is_none()
+    let strip = starmap_navigator.travel.strip(s.travel.hops, w, s.travel.moved, STOP_WIDE)
+    v.row("result", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 34.0 }, gap: 10.0, align: .Center }) { mut v =>
+        v.row("numbers", ui.Box { w: .Fill, align: .Baseline }) { mut v => starmap_navigator.panels.numbers(s, t, mut v, w < 1000.0) }
+        starmap_navigator.panels.pager(s, t, strip.first, strip.at.len(), mut v)
+        starmap_navigator.panels.clocks(s, t, mut v)
+        starmap_navigator.panels.engine_link(s, t, mut v)
+        starmap_navigator.panels.ends(s, t, mut v)
+    }
+    v.col("line", ui.Box { w: .Fixed { pt: w }, h: .Fill }) { mut v =>
+        if lost { starmap_navigator.panels.no_way(s, t, mut v) } else if s.travel.stops.len() > 1 { starmap_navigator.panels.stop_strip(s, t, strip, w, mut v) }
+    }
+}
+
+/// The expansion in the place of the stops: the year, where it begins, the ships, and the years.
+priv fn spread(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, w: f32, mut v: ui.View<starmap_navigator.Msg>) {
+    let wide = w >= 1000.0
+    v.col("spread", ui.Box { w: .Fixed { pt: w }, h: .Fill, gap: if wide { 6.0 } else { 2.0 } }) { mut v =>
+        v.row("now", ui.Box { h: .Fixed { pt: 32.0 }, gap: 10.0, align: .Center }) { mut v =>
+            v.row("numbers", ui.Box { w: .Fill }) { mut v => starmap_navigator.panels.so_far(s, t, 0.0, mut v) }
+            starmap_navigator.panels.engine_link(s, t, mut v)
+        }
+        v.row("start", ui.Box { h: .Fixed { pt: 32.0 }, gap: 10.0, align: .Center }) { mut v =>
+            starmap_navigator.panels.begins(s, t, mut v)
+            v.row("missing", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: if wide { .Start } else { .End } }) { mut v => starmap_navigator.panels.missing(s, t, mut v) }
+            if wide { starmap_navigator.panels.ships(s, t, 400.0, mut v) }
+        }
+        if !wide { starmap_navigator.panels.ships(s, t, w, mut v) }
+        starmap_navigator.panels.years(s, t, w, if wide { 48.0 } else { 26.0 }, mut v)
+    }
+}
+
+/// How high the keys are. A low window has lower ones.
+@derive(Copy)
+struct Rows { type: f32, key: f32, gap: f32 }
+
+priv fn rows(h: f32) -> Rows {
+    let k = ui.clamp01((h - 720.0) / 150.0)
+    Rows { type: std.f32.round(58.0 + 12.0 * k), key: std.f32.round(42.0 + 10.0 * k), gap: std.f32.round(6.0 + 8.0 * k) }
+}
+
+/// The casing: what the map shows, the stops on the way, and what the best route is.
+priv fn keys(s: starmap_navigator.App, h: f32, mut v: ui.View<starmap_navigator.Msg>) {
+    let t = case()
+    let r = rows(h)
+    let two = (KEYS_WIDE - GAP) * 0.5
+    let reach = s.travel.reach.is_some()
+    v.col("types", ui.Box { gap: GAP }) { mut v =>
+        v.row("tabs", ui.Box { gap: GAP }) { mut v =>
+            small(mut v, s, t, "types", "Types", !reach, 66.0, .Reach { on: false })
+            small(mut v, s, t, "reach", "Reach", reach, 66.0, .Reach { on: true })
+            if reach { if s.travel.up_to.is_some() { small(mut v, s, t, "all", "Show all", false, 80.0, .UpTo { hops: 1000000.0 }) } }
+            else if s.filter.off != 0u32 { small(mut v, s, t, "all", "Show all", false, 80.0, .AllTypes) }
+        }
+        if s.travel.reach is .Some(found) { hops(s, t, found, r, mut v) }
+        else {
+            for k in 0..4u64 {
+                v.row("types-$k", ui.Box { gap: GAP }) { mut v =>
+                    for g in k * 2..k * 2 + 2 {
+                        if g == starmap_navigator.filter.GROUPS { plain(mut v, s, t, "known", "Only with known planets", s.filter.planets, false, two, r.type, .WithPlanets); continue }
+                        let on = s.filter.is_on(g)
+                        let name = starmap_navigator.filter.group_name(g)
+                        let count = starmap_navigator.facts.grouped(s.in_group[g])
+                        sorted(mut v, s, t, "type-$g", name, count, on, two, r.type, .Some(g), CREAM, .Flip { group: g })
+                        v.describe_label("$name, $count")
+                        v.describe_switch(on)
+                        starmap_navigator.panels.only(mut v, g)
+                    }
+                }
+            }
+            plain(mut v, s, t, "mild", "Only with small, mild planets", s.filter.mild, false, KEYS_WIDE, r.key, .WithMildPlanets)
+        }
+    }
+    v.rect("air-1", ui.Box { h: .Fixed { pt: r.gap } })
+    v.col("stops", ui.Box { gap: GAP }) { mut v =>
+        printed(mut v, t, "Stops on the way")
+        for k in 0..3u64 {
+            v.row("stops-$k", ui.Box { gap: GAP }) { mut v =>
+                for i in k * 2..k * 2 + 2 { plain(mut v, s, t, "kind-$i", starmap_navigator.travel.kind_name(i), starmap_navigator.panels.is_kind(s, i), true, two, r.key, .Stop { kind: i }) }
+            }
+        }
+    }
+    v.rect("air-2", ui.Box { h: .Fixed { pt: r.gap } })
+    if s.planner.open {
+        v.col("goals", ui.Box { gap: GAP }) { mut v =>
+            printed(mut v, t, "Building time")
+            starmap_navigator.panels.building(s, t, KEYS_WIDE, 0.0, 66.0, mut v)
+        }
+        return
+    }
+    v.col("goals", ui.Box { gap: GAP }) { mut v =>
+        printed(mut v, t, "Best route")
+        v.row("keys", ui.Box { gap: GAP }) { mut v =>
+            for i in 0..3u64 { plain(mut v, s, t, "goal-$i", starmap_navigator.panels.goal_name(i), s.travel.goal == starmap_navigator.panels.goal(i), true, (KEYS_WIDE - GAP * 2.0) / 3.0, r.key, .Goal { goal: starmap_navigator.panels.goal(i) }) }
+        }
+    }
+}
+
+/// What the colours mean while the reach is on: a key for each band of hops.
+priv fn hops(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, found: starmap_navigator.reach.Reach, r: Rows, mut v: ui.View<starmap_navigator.Msg>) {
+    let most = found.fresh.len()
+    let upto = s.travel.up_to ?? most
+    let all = starmap_navigator.reach.bands(found.fresh, starmap_navigator.panels.BANDS)
+    let rest = s.marks.len() - 1 - found.reached
+    let lines = all.len() + (if rest > 0 { 1 } else { 0 })
+    let two = (KEYS_WIDE - GAP) * 0.5
+    let tall = r.type - 8.0
+    for k in 0..(lines + 1) / 2 {
+        v.row("bands-$k", ui.Box { gap: GAP }) { mut v =>
+            for i in k * 2..std.num.min(k * 2 + 2, lines) {
+                if i < all.len() {
+                    let b = all[i]
+                    let name = starmap_navigator.panels.band_name(b)
+                    let count = starmap_navigator.facts.grouped(b.stars)
+                    let ink = starmap_navigator.panels.hop_colour(t, (b.first + b.last).to_f32() * 0.5, most)
+                    sorted(mut v, s, t, "band-$i", name, count, b.first <= upto, two, tall, .None, ink, .UpTo { hops: b.last.to_f32() })
+                    v.describe_label("$name, $count. Show only up to here")
+                } else {
+                    // No key, only a plate: nothing leads there.
+                    v.stack("rest", ui.Box { w: .Fixed { pt: two }, h: .Fixed { pt: tall } }) { mut v =>
+                        v.describe_label("Not reached, ${starmap_navigator.facts.grouped(rest)}")
+                        face(mut v, s, t, "Not reached", starmap_navigator.facts.grouped(rest), t.text, two, tall, .None, t.lost)
+                    }
+                }
+            }
+        }
+    }
+    let hidden = if s.filter.off != 0u32 { " Some types are hidden, too." } else { "" }
+    starmap_navigator.panels.words(mut v, "count", "From ${starmap_navigator.panels.called(s, s.selected)}: ${starmap_navigator.panels.how_many(s, found)}$hidden", 13.0, t.face.medium, t.text)
+    if most > 1 {
+        v.row("limit", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            starmap_navigator.panels.slider(mut v, t, "slider", "Show stars up to $upto hops away", upto.to_f32(), starmap_navigator.panels.Track { min: 1.0, max: most.to_f32(), big: 5.0, ink: t.accent }, KEYS_WIDE - 96.0) { hops => .UpTo { hops } }
+            starmap_navigator.panels.words(mut v, "far", if s.travel.up_to.is_none() { "all hops" } else if upto == 1 { "1 hop" } else { "up to $upto hops" }, 13.0, t.face.medium, t.text)
+        }
+    }
+    v.row("planets", ui.Box { gap: GAP }) { mut v =>
+        plain(mut v, s, t, "known", "Only with known planets", s.filter.planets, false, two, r.key, .WithPlanets)
+        plain(mut v, s, t, "mild", "Only with small, mild planets", s.filter.mild, false, two, r.key, .WithMildPlanets)
+    }
+}
+
+/// Words printed on the casing.
+priv fn printed(mut v: ui.View<starmap_navigator.Msg>, t: starmap_navigator.theme.Theme, text: str) {
+    v.stack("heading", ui.Box { w: .Fill, h: .Fixed { pt: 16.0 } }) { mut v =>
+        line(mut v, text, 0.0, KEYS_WIDE, 9.0, 15.0, t.face.strong, t.text, .Left)
+        v.describe_label(text)
+        v.describe_heading()
+    }
+}
+
+/// One line of text with the middle of its capital letters at `middle`.
+priv fn line(mut v: ui.View<starmap_navigator.Msg>, text: str, x: f32, w: f32, middle: f32, size: f32, face: u8, ink: ui.Color, align: ui.TextAlign) {
+    let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(x, middle - starmap_navigator.panels.real(size, face) * 0.791 - 2.5, w, 30.0), color: ink, font: starmap_navigator.panels.aligned(size, face, align) })
+}
+
+/// The surface of a key, with light on its upper edge and shadow on the lower one.
+priv fn cap(mut v: ui.View<starmap_navigator.Msg>, base: ui.Color) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(base), hover_bg: .Some(ui.Color.over_srgb(base, ui.Color.srgb(255, 255, 255, 1.0), 0.10)), pressed_bg: .Some(ui.Color.over_srgb(base, ui.Color.srgb(0, 0, 0, 1.0), 0.18))
+        radius: 6.0, border_w: 2.0, border: .Some(GROOVE)
+    })
+}
+
+priv fn edges(mut v: ui.View<starmap_navigator.Msg>, w: f32, tall: f32) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(4.0, 2.0, w - 8.0, 2.0), fill: ui.Color.srgb(255, 255, 255, 0.22) })
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(3.0, tall - 6.0, w - 6.0, 4.0), fill: ui.Color.srgb(0, 0, 0, 0.28) })
+}
+
+/// A key with words in its middle, on one line or two. Those for the route light up in amber, the others in cream.
+priv fn plain(mut v: ui.View<starmap_navigator.Msg>, s: starmap_navigator.App, t: starmap_navigator.theme.Theme, key: str, label: str, on: bool, travel: bool, w: f32, tall: f32, move msg: starmap_navigator.Msg) {
+    let (base, ink) = if !on { (KEY, KEY_INK) } else if travel { (AMBER, BURNT) } else { (CREAM, COAL) }
+    let st = cap(mut v, base)
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: tall }, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe_label(label)
+        v.describe_switch(on)
+        edges(mut v, w, tall)
+        let (one, two) = starmap_navigator.labels.halves(s.widths.medium, label, 13.0, w - 14.0)
+        let middle = tall * 0.5 - 1.0
+        if two.is_empty() { line(mut v, one, 0.0, w, middle, 13.0, t.face.medium, ink, .Center) } else {
+            line(mut v, one, 0.0, w, middle - 7.5, 13.0, t.face.medium, ink, .Center)
+            line(mut v, two, 0.0, w, middle + 7.5, 13.0, t.face.medium, ink, .Center)
+        }
+    }
+}
+
+priv fn small(mut v: ui.View<starmap_navigator.Msg>, s: starmap_navigator.App, t: starmap_navigator.theme.Theme, key: str, label: str, on: bool, w: f32, move msg: starmap_navigator.Msg) { plain(mut v, s, t, key, label, on, false, w, 32.0, move msg) }
+
+/// A key for a type or for a band of hops.
+priv fn sorted(mut v: ui.View<starmap_navigator.Msg>, s: starmap_navigator.App, t: starmap_navigator.theme.Theme, key: str, name: str, count: str, on: bool, w: f32, tall: f32, group: Option<u64>, light: ui.Color, move msg: starmap_navigator.Msg) {
+    let st = cap(mut v, if on { CREAM } else { KEY })
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: tall }, style: st }) { mut v =>
+        v.on_click(move msg)
+        edges(mut v, w, tall)
+        face(mut v, s, t, name, count, if on { COAL } else { KEY_INK }, w, tall, group, light)
+    }
+}
+
+/// What such a key shows: the shape on the map or a small lamp, the count, and the name.
+priv fn face(mut v: ui.View<starmap_navigator.Msg>, s: starmap_navigator.App, t: starmap_navigator.theme.Theme, name: str, count: str, ink: ui.Color, w: f32, tall: f32, group: Option<u64>, light: ui.Color) {
+    line(mut v, count, 30.0, w - 42.0, 16.0, 15.0, t.face.strong, ink, .Right)
+    let (one, two) = starmap_navigator.labels.halves(s.widths.medium, name, 13.0, w - 16.0)
+    if two.is_empty() { line(mut v, one, 10.0, w - 14.0, tall - 15.0, 13.0, t.face.medium, ink, .Left) } else {
+        line(mut v, one, 10.0, w - 14.0, tall - 28.0, 13.0, t.face.medium, ink, .Left)
+        line(mut v, two, 10.0, w - 14.0, tall - 14.0, 13.0, t.face.medium, ink, .Left)
+    }
+    // After the words: what is painted after a box inside is lost.
+    v.stack("mark", ui.Box { w: .Fixed { pt: 30.0 }, h: .Fixed { pt: 28.0 } }) { mut v =>
+        v.decorative()
+        let out: Vec<ui.engine.TriInst> = []
+        if group is .Some(g) { starmap_navigator.sky.shape(mut out, if s.shapes { g } else { 0 }, 19.0, 16.0, 5.6, ink, 1.0) } else {
+            starmap_navigator.sky.spot(mut out, 19.0, 16.0, 8.5, GROUND, 1.0, 1.0, 24)
+            starmap_navigator.sky.spot(mut out, 19.0, 16.0, 5.0, light, 1.0, 1.0, 18)
+        }
+        v.tris(out.view_of())
+    }
+}
+
+/// The theme for the settings, 160 wide and 100 high.
+pub fn small_one(mut out: Vec<ui.engine.TriInst>, t: starmap_navigator.theme.Theme) {
+    // The casing around the screen.
+    for r in [ui.Rect.new(0.0, 0.0, 160.0, 3.0), ui.Rect.new(0.0, 97.0, 160.0, 3.0), ui.Rect.new(0.0, 0.0, 30.0, 100.0), ui.Rect.new(157.0, 0.0, 3.0, 100.0)] { starmap_navigator.sky.block(mut out, r.x, r.y, r.w, r.h, CASING) }
+    for i in 0..4u64 { for k in 0..2u64 { starmap_navigator.sky.block(mut out, 3.0 + k.to_f32() * 13.0, 10.0 + i.to_f32() * 9.0, 11.0, 7.0, CREAM) } }
+    for i in 0..3u64 { for k in 0..2u64 { starmap_navigator.sky.block(mut out, 3.0 + k.to_f32() * 13.0, 52.0 + i.to_f32() * 7.0, 11.0, 5.0, if i == 0 && k == 0 { AMBER } else { KEY }) } }
+    for i in 0..3u64 { starmap_navigator.sky.block(mut out, 3.0 + i.to_f32() * 8.5, 80.0, 7.0, 5.0, if i == 0 { AMBER } else { KEY }) }
+    for r in [ui.Rect.new(30.0, 11.0, 127.0, 0.8), ui.Rect.new(118.0, 11.0, 0.8, 60.0), ui.Rect.new(30.0, 71.0, 127.0, 0.8), ui.Rect.new(30.0, 90.0, 127.0, 0.8)] { starmap_navigator.sky.block(mut out, r.x, r.y, r.w, r.h, DIM) }
+    starmap_navigator.sky.block(mut out, 34.0, 6.0, 26.0, 2.0, t.text)
+    starmap_navigator.sky.block(mut out, 122.0, 15.0, 31.0, 5.0, LIGHT)
+    for i in 0..7u64 { starmap_navigator.sky.block(mut out, 122.0, 28.0 + i.to_f32() * 5.0, 31.0, 1.0, HALF.with_alpha(0.7)) }
+    starmap_navigator.sky.ring(mut out, 74.0, 41.0, 26.0, 0.6, HALF, 0.5, 40)
+    starmap_navigator.sky.block(mut out, 42.0, 79.5, 104.0, 1.0, AMBER)
+    for i in 0..4u64 { starmap_navigator.sky.block(mut out, 40.0 + i.to_f32() * 34.0, 77.5, 5.0, 5.0, AMBER); starmap_navigator.sky.block(mut out, 41.2 + i.to_f32() * 34.0, 78.7, 2.6, 2.6, GROUND) }
+    starmap_navigator.sky.block(mut out, 34.0, 93.0, 40.0, 1.5, HALF)
+}

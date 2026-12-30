@@ -1,0 +1,171 @@
+/// Routes between stars with a longest allowed hop. Pure functions, no window needed.
+namespace starmap_navigator.route
+
+@derive(Copy, Eq, Show)
+pub enum Goal { FewestHops, ShortestWay, SmallestHops }
+
+pub struct Route { pub path: Vec<u64>, pub total: f32, pub longest: f32 }
+
+pub fn gap(a: math.Vec3, b: math.Vec3) -> f32 {
+    let dx = a.x - b.x
+    let dy = a.y - b.y
+    let dz = a.z - b.z
+    std.f32.sqrt(dx * dx + dy * dy + dz * dz)
+}
+
+/// A star to go on from. The heap gives the smallest `key` first, and of equal ones the smallest `tie`.
+@derive(Copy)
+priv struct Open { key: f32, tie: f32, star: u64 }
+
+impl Eq for Open { fn eq(a: Open, b: Open) -> bool { a.key == b.key && a.tie == b.tie && a.star == b.star } }
+impl Ord for Open {
+    fn cmp(a: Open, b: Open) -> Ordering {
+        if a.key != b.key { return if a.key < b.key { .Greater } else { .Less } }
+        if a.tie != b.tie { return if a.tie < b.tie { .Greater } else { .Less } }
+        b.star.cmp(a.star)
+    }
+    fn unordered(o: Open) -> bool { o.key != o.key || o.tie != o.tie }
+}
+
+const FAR: f32 = 1.0e30
+
+/// All stars where a route from `a` may go: the allowed stops and the destination, but never back to the start.
+priv fn stops(at: [math.Vec3], stop: [bool], a: u64, b: u64, limit: f32) -> starmap_navigator.grid.Grid {
+    let on: Vec<bool> = stop.to_vec()
+    on[a] = false
+    on[b] = true
+    starmap_navigator.grid.build(at, on, limit)
+}
+
+/// Follows `from` back from `b` to `a`.
+priv fn trace(at: [math.Vec3], from: [u64], a: u64, b: u64) -> Route {
+    let back: Vec<u64> = [b]
+    let total: f32 = 0.0
+    let longest: f32 = 0.0
+    let here = b
+    while here != a {
+        let hop = gap(at[from[here]], at[here])
+        total += hop
+        longest = std.f32.max(longest, hop)
+        here = from[here]
+        back.push(here)
+    }
+    let path: Vec<u64> = []
+    for i in 0..back.len() { path.push(back[back.len() - 1 - i]) }
+    Route { path, total, longest }
+}
+
+/// One ring of stars after the other, each a hop farther. Of the ways with equally many hops, the shortest wins.
+priv fn fewest(at: [math.Vec3], stop: [bool], a: u64, b: u64, limit: f32) -> Option<Route> {
+    let g = stops(at, stop, a, b, limit)
+    let length: Vec<f32> = Vec.filled(at.len(), FAR)
+    let from: Vec<u64> = Vec.filled(at.len(), a)
+    length[a] = 0.0
+    let ring: Vec<u64> = [a]
+    let near: Vec<starmap_navigator.grid.Hop> = []
+    while ring.len() > 0 {
+        let next: Vec<u64> = []
+        for i in 0..ring.len() {
+            let u = ring[i]
+            g.around(at[u], limit, mut near)
+            for j in 0..near.len() {
+                let v = near[j].star
+                let sum = length[u] + near[j].ly
+                if length[v] == FAR { next.push(v) }
+                if sum < length[v] { length[v] = sum; from[v] = u }
+            }
+        }
+        if length[b] < FAR { return .Some(trace(at, from, a, b)) }
+        // Only now, because a later star of the same ring could offer a shorter way.
+        for i in 0..next.len() { g.remove(next[i]) }
+        ring = move next
+    }
+    .None
+}
+
+/// Always goes on from the star where the way so far and the straight line to `b` are shortest together.
+priv fn shortest(at: [math.Vec3], stop: [bool], a: u64, b: u64, limit: f32) -> Option<Route> {
+    let g = stops(at, stop, a, b, limit)
+    let length: Vec<f32> = Vec.filled(at.len(), FAR)
+    let hops: Vec<f32> = Vec.filled(at.len(), 0.0)
+    let from: Vec<u64> = Vec.filled(at.len(), a)
+    let done: Vec<bool> = Vec.filled(at.len(), false)
+    length[a] = 0.0
+    let open: std.BinaryHeap<Open> = std.BinaryHeap.new()
+    open.push(Open { key: gap(at[a], at[b]), tie: 0.0, star: a })
+    let near: Vec<starmap_navigator.grid.Hop> = []
+    while open.pop() is .Some(o) {
+        let u = o.star
+        if done[u] { continue }
+        done[u] = true
+        if u == b { return .Some(trace(at, from, a, b)) }
+        if u != a { g.remove(u) }
+        g.around(at[u], limit, mut near)
+        for j in 0..near.len() {
+            let v = near[j].star
+            let sum = length[u] + near[j].ly
+            if sum < length[v] || (sum == length[v] && hops[u] + 1.0 < hops[v]) {
+                length[v] = sum
+                hops[v] = hops[u] + 1.0
+                from[v] = u
+                open.push(Open { key: sum + gap(at[v], at[b]), tie: hops[v], star: v })
+            }
+        }
+    }
+    .None
+}
+
+/// The way whose longest hop is as short as possible, among hops up to `limit`. Says only how long that hop is.
+priv fn gentlest(at: [math.Vec3], stop: [bool], a: u64, b: u64, limit: f32) -> Option<f32> {
+    let g = stops(at, stop, a, b, limit)
+    let worst: Vec<f32> = Vec.filled(at.len(), FAR)
+    let done: Vec<bool> = Vec.filled(at.len(), false)
+    let open: std.BinaryHeap<Open> = std.BinaryHeap.new()
+    worst[a] = 0.0
+    open.push(Open { key: 0.0, tie: 0.0, star: a })
+    let near: Vec<starmap_navigator.grid.Hop> = []
+    while open.pop() is .Some(o) {
+        let u = o.star
+        if done[u] { continue }
+        done[u] = true
+        if u == b { return .Some(worst[b]) }
+        if u != a { g.remove(u) }
+        g.around(at[u], limit, mut near)
+        for j in 0..near.len() {
+            let v = near[j].star
+            let w = std.f32.max(worst[u], near[j].ly)
+            if w < worst[v] {
+                worst[v] = w
+                open.push(Open { key: w, tie: 0.0, star: v })
+            }
+        }
+    }
+    .None
+}
+
+/// The smallest hop limit that connects `a` and `b` through the allowed stops. The straight flight always works.
+pub fn smallest_limit(at: [math.Vec3], stop: [bool], a: u64, b: u64) -> f32 {
+    let straight = gap(at[a], at[b])
+    // Small limits first: with long hops, every star has thousands of others within reach.
+    let limit = std.f32.min(4.0, straight)
+    while limit < straight {
+        if gentlest(at, stop, a, b, limit) is .Some(w) { return w }
+        limit = std.f32.min(limit * 2.0, straight)
+    }
+    gentlest(at, stop, a, b, straight) ?? straight
+}
+
+/// `.None` means that no route exists with this limit. Then show `smallest_limit`.
+pub fn find(at: [math.Vec3], stop: [bool], a: u64, b: u64, limit: f32, goal: Goal) -> Option<Route> {
+    match goal {
+        .FewestHops => fewest(at, stop, a, b, limit)
+        .ShortestWay => shortest(at, stop, a, b, limit)
+        .SmallestHops => gentle(at, stop, a, b, limit, smallest_limit(at, stop, a, b))
+    }
+}
+
+/// The fewest hops inside the smallest workable limit, `least`.
+/// Making only the longest hop small would give needlessly long routes.
+pub fn gentle(at: [math.Vec3], stop: [bool], a: u64, b: u64, limit: f32, least: f32) -> Option<Route> {
+    if least > limit { .None } else { fewest(at, stop, a, b, least + 0.0001) }
+}

@@ -1,0 +1,66 @@
+/// Every column must be found somewhere, and nothing unknown may look like a number.
+namespace starmap_navigator.facts
+
+priv fn at(s: starmap_navigator.App, name: str) -> u64 { starmap_navigator.catalog.index_of(s.catalog.stars, name) ?? 0 }
+
+priv fn has(all: [Fact], what: str, value: str, from: str) -> bool {
+    for i in 0..all.len() { if all[i].what == what && all[i].value == value && all[i].from == from { return true } }
+    false
+}
+
+test "numbers look like in the data" {
+    assert number(5770.0) == "5,770" && number(0.00127) == "0.00127" && number(0.00000729) == "0.00000729"
+    assert number(-3781.7) == "-3,781.7" && number(0.0) == "0" && number(402000000.0) == "402,000,000" && number(217.392321) == "217.392321"
+    assert ly(4.2465) == "4.25 ly" && ly(0.0004) == "less than 0.01 ly" && ly(0.0) == "less than 0.01 ly"
+    assert with_unit(.None, "K") == "not known" && with_unit(.Some(1.0), "Suns") == "1 Sun" && with_unit(.Some(0.0), "Suns") == "0 Suns"
+}
+
+test "every column is shown" {
+    provide { std.sys.Host } {
+        let s = starmap_navigator.start(starmap_navigator.samples.catalog())
+        let all = all(s, at(s, "Proxima Centauri"))
+        assert has(all, "Distance from the Sun", "4.246 ly", "give or take less than 0.001 ly")
+        assert has(all, "Galactic x, y, z", "2.944, -3.057, -0.142 ly", "with the Sun at 0. z is up from the disc")
+        assert has(all, "Equatorial x, y, z", "-1.549, -1.184, -3.773 ly", "with the Sun at 0. z is celestial north")
+        assert has(all, "Right ascension", "217.392321°", "") && has(all, "Declination", "-62.676075°", "")
+        assert has(all, "Spectral type", "M5.5Ve", "published") && has(all, "Temperature", "2,900 K", "published")
+        assert has(all, "Size", "0.141 Suns", "published") && has(all, "Mass", "0.122 Suns", "published")
+        assert has(all, "Light output", "0.00127 Suns", "worked out from temperature and size") && has(all, "Age", "not known", "")
+        assert has(all, "System number", "1", "in our data") && has(all, "Small and mild", "1", "under 2 Earth masses, with 0.2 to 1.8 times Earth's energy")
+        assert has(all, "Speed towards or away from us", "22.4 km/s", "coming closer")
+        assert has(all, "Motion in right ascension", "-3,781.7 mas/year", "thousandths of an arcsecond") && has(all, "Motion in declination", "769.5 mas/year", "thousandths of an arcsecond")
+        assert has(all, "Absolute brightness (G)", "13.41 mag", "as if 32.6 ly away. Less is brighter") && has(all, "Colour (BP - RP)", "3.8 mag", "more is redder")
+        assert has(all, "Number in the catalogue", "Gaia DR3 5853498713190525696", "")
+        assert has(all, "", "possible hidden companion, because the Gaia measurement is less clean", "")
+        // Its planet b, with every column of planets.csv.
+        assert has(all, "Proxima Cen b", "small and mild", "") && has(all, "Year", "11.185 days", "") && has(all, "Distance from its star", "0.0485 AU", "1 AU is from the Earth to the Sun")
+        assert has(all, "Mass", "at least 1.06 Earths", "published") && has(all, "Size", "1.02 Earths", "") && has(all, "Energy from its star", "0.641 times Earth's", "published")
+        assert has(all, "Average temperature", "218 K", "-55 °C") && has(all, "Announced", "2016", "") && has(all, "Its star in NASA's list", "Proxima Cen", "")
+        let links: u64 = 0
+        for i in 0..all.len() { if all[i].look is .Link { .. } { links += 1 } }
+        assert links == 2
+    }
+}
+
+test "an estimate says so, and an impossible speed too" {
+    provide { std.sys.Host } {
+        let s = starmap_navigator.start(starmap_navigator.samples.catalog())
+        assert has(all(s, at(s, "GJ 866")), "Speed towards or away from us", "6,824.7 km/s", "moving away. No star here is that fast: a mistake in the source")
+        // No value without words for its source, for all stars.
+        for i in 0..s.catalog.stars.len() {
+            let o = s.catalog.stars[i]
+            let four: [Value] = [Value { known: o.temperature.n.is_some(), from: source(o.temperature) }, Value { known: o.radius.n.is_some(), from: source(o.radius) }, Value { known: o.mass.n.is_some(), from: source(o.mass) }, Value { known: o.age.n.is_some(), from: source(o.age) }]
+            for j in 0..4u64 { assert four[j].known == (four[j].from.starts_with("published") || four[j].from.starts_with("estimate") || four[j].from.starts_with("rough")) }
+        }
+    }
+}
+
+priv struct Value { known: bool, from: str }
+
+test "the text for the clipboard has everything" {
+    provide { std.sys.Host } {
+        let s = starmap_navigator.start(starmap_navigator.samples.catalog())
+        let t = text(s, at(s, "Proxima Centauri"))
+        assert t.starts_with("Proxima Centauri\nRed dwarf\nOther names: Alpha Cen C;") && t.contains("\nTemperature: 2,900 K (published)\n") && t.contains("HIP 70890")
+    }
+}

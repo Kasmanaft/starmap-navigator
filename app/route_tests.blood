@@ -1,0 +1,129 @@
+/// Expected values were worked out twice from the full table, in Python and in JavaScript.
+namespace starmap_navigator.route
+
+priv fn near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.02 }
+
+test "routes from the Sun to TRAPPIST-1 match the checked values" {
+    provide { std.sys.Host } {
+        let stars = starmap_navigator.samples.catalog().stars
+        assert stars.len() == 10011
+        let at: Vec<math.Vec3> = [s.at for s in stars]
+        let any: Vec<bool> = Vec.filled(stars.len(), true)
+        let brown: Vec<bool> = [s.kind == .Brown for s in stars]
+        let .Some(sun) = starmap_navigator.catalog.index_of(stars, "Sun") else { assert false; return }
+        let .Some(goal) = starmap_navigator.catalog.index_of(stars, "TRAPPIST-1") else { assert false; return }
+
+        let .Some(r1) = find(at, brown, sun, goal, 20.0, .FewestHops) else { assert false; return }
+        assert r1.path.len() == 4 && near(r1.total, 48.89) && near(r1.longest, 19.95)
+        let .Some(r2) = find(at, any, sun, goal, 8.0, .FewestHops) else { assert false; return }
+        assert r2.path.len() == 11 && near(r2.total, 67.71)
+        let .Some(r3) = find(at, brown, sun, goal, 12.0, .FewestHops) else { assert false; return }
+        assert r3.path.len() == 14 && near(r3.total, 112.02)
+
+        assert find(at, brown, sun, goal, 10.0, .FewestHops) is .None
+        assert near(smallest_limit(at, brown, sun, goal), 11.50)
+        let .Some(r4) = find(at, brown, sun, goal, 20.0, .SmallestHops) else { assert false; return }
+        assert r4.path.len() == 26 && near(r4.longest, 11.50)
+
+        let red: Vec<bool> = [s.kind == .Red for s in stars]
+        let .Some(r5) = find(at, red, sun, goal, 10.0, .FewestHops) else { assert false; return }
+        assert r5.path.len() == 8 && near(r5.total, 52.66)
+        let planets: Vec<bool> = [s.planets > 0 for s in stars]
+        let .Some(r6) = find(at, planets, sun, goal, 15.0, .FewestHops) else { assert false; return }
+        assert r6.path.len() == 5 && near(r6.total, 46.42)
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Cost { Hops, Total, Longest }
+
+/// The first, simple search: Dijkstra over every allowed stop. Slow, but easy to check, so it is the referee.
+priv fn slow(at: [math.Vec3], stop: [bool], a: u64, b: u64, limit: f32, cost: Cost) -> Option<Route> {
+    let n = at.len()
+    let far: f32 = 1.0e30
+    let best: Vec<f32> = Vec.filled(n, far)
+    let tie: Vec<f32> = Vec.filled(n, far)
+    let from: Vec<u64> = Vec.filled(n, n)
+    let done: Vec<bool> = Vec.filled(n, false)
+    best[a] = 0.0
+    tie[a] = 0.0
+    while true {
+        let u = n
+        for i in 0..n {
+            if done[i] || best[i] >= far { continue }
+            if u == n || best[i] < best[u] || (best[i] == best[u] && tie[i] < tie[u]) { u = i }
+        }
+        if u == n { return .None }
+        if u == b { break }
+        done[u] = true
+        for v in 0..n {
+            if done[v] || !(stop[v] || v == b) { continue }
+            let hop = gap(at[u], at[v])
+            if hop > limit { continue }
+            let c = match cost {
+                .Hops => best[u] + 1.0
+                .Total => best[u] + hop
+                .Longest => if hop > best[u] { hop } else { best[u] }
+            }
+            let t = if cost == .Total { tie[u] + 1.0 } else { tie[u] + hop }
+            if c < best[v] || (c == best[v] && t < tie[v]) {
+                best[v] = c
+                tie[v] = t
+                from[v] = u
+            }
+        }
+    }
+    let back: Vec<u64> = [b]
+    let total: f32 = 0.0
+    let longest: f32 = 0.0
+    let at_star = b
+    while at_star != a {
+        let prev = from[at_star]
+        let hop = gap(at[prev], at[at_star])
+        total += hop
+        if hop > longest { longest = hop }
+        back.push(prev)
+        at_star = prev
+    }
+    let path: Vec<u64> = []
+    for i in 0..back.len() { path.push(back[back.len() - 1 - i]) }
+    .Some(Route { path, total, longest })
+}
+
+
+test "the fast search finds what the slow one finds" {
+    provide { std.sys.Host } {
+        let stars = starmap_navigator.samples.catalog().stars
+        let at: Vec<math.Vec3> = [s.at for s in stars]
+        let any: Vec<bool> = Vec.filled(stars.len(), true)
+        let brown: Vec<bool> = [s.kind == .Brown for s in stars]
+        let worlds: Vec<bool> = [s.planets > 0 for s in stars]
+        let hops: [f32] = [5.0, 7.0, 9.5, 14.0, 21.0, 30.0]
+        let found: u64 = 0
+        let none: u64 = 0
+        for i in 0..42u64 {
+            // Pairs from everywhere, always the same ones.
+            let a = i * 2741 % stars.len()
+            let b = (i * 6007 + 1234) % stars.len()
+            if a == b { continue }
+            // With every object, the slow search takes a quarter of a second.
+            let stop = if i % 14 == 0 { any } else if i % 2 == 0 { brown } else { worlds }
+            let limit = hops[i % 6]
+            let hopwise = slow(at, stop, a, b, limit, .Hops)
+            let mine = find(at, stop, a, b, limit, .FewestHops)
+            if hopwise is .Some(x) {
+                let .Some(y) = mine else { assert false; return }
+                assert x.path.len() == y.path.len() && std.f32.abs(x.total - y.total) < 0.001
+                found += 1
+            } else { assert mine is .None; none += 1 }
+            if slow(at, stop, a, b, limit, .Total) is .Some(x) {
+                let .Some(y) = find(at, stop, a, b, limit, .ShortestWay) else { assert false; return }
+                assert std.f32.abs(x.total - y.total) < 0.001
+            } else { assert find(at, stop, a, b, limit, .ShortestWay) is .None }
+            let .Some(w) = slow(at, stop, a, b, 1.0e29, .Longest) else { assert false; return }
+            assert std.f32.abs(w.longest - smallest_limit(at, stop, a, b)) < 0.0001
+        }
+        // The pairs must really test both.
+        assert found > 8 && none > 8
+    }
+}

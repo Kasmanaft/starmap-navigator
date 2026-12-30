@@ -1,0 +1,186 @@
+/// Saved views: what the map shows, under a name. The theme is no part of it.
+namespace starmap_navigator.views
+
+/// A star in a file: its number in the catalogue, and its name in case it is missing one day.
+@derive(std.Json)
+pub struct Place { id: str, name: str }
+
+@derive(std.Json)
+pub struct View {
+    pub name: str
+    pub centre: Place
+    pub radius: f32
+    yaw: f32
+    pitch: f32
+    /// One bit for each type that is switched off.
+    off: u32
+    planets: bool
+    mild: bool
+    shapes: bool
+    selected: Place
+    from: Place
+    to: Option<Place>
+    hop: f32
+    kinds: u32
+    goal: str
+    reach: bool
+    up_to: Option<u64>
+    speed: f64
+    push: f64
+    pause: f32
+    engine: bool
+    expansion: bool
+    start: Option<Place>
+    building: f32
+    ships: u64
+    year: f64
+}
+
+/// The list as it was before the last change, and what that change was.
+pub struct Before { pub all: Vec<View>, pub what: str }
+
+pub struct Shelf {
+    pub all: Vec<View> = []
+    /// The menu is open.
+    pub open: bool = false
+    /// The view that gets a name now, and what was typed.
+    pub naming: Option<u64> = .None
+    pub typed: str = ""
+    pub before: Option<Before> = .None
+    /// What the last opened view had to do without.
+    pub missing: str = ""
+    pub unsaved: bool = false
+    /// Why saving didn't work. Empty when it did.
+    pub trouble: str = ""
+}
+
+priv fn place(s: starmap_navigator.App, star: u64) -> Place { Place { id: s.catalog.stars[star].id.clone(), name: s.catalog.stars[star].name.clone() } }
+
+priv fn maybe(s: starmap_navigator.App, star: Option<u64>) -> Option<Place> { if star is .Some(i) { .Some(place(s, i)) } else { .None } }
+
+/// Everything on the map now.
+pub fn take(s: starmap_navigator.App, name: str) -> View {
+    let t = s.travel
+    View {
+        name: name.clone(), centre: place(s, s.centre), radius: s.zoom, yaw: s.yaw, pitch: s.pitch
+        off: s.filter.off, planets: s.filter.planets, mild: s.filter.mild, shapes: s.shapes, selected: place(s, s.selected)
+        from: place(s, t.from), to: maybe(s, t.to), hop: t.hop, kinds: t.kinds, goal: starmap_navigator.panels.goal_name(goal_number(t.goal))
+        reach: t.reach.is_some(), up_to: t.up_to, speed: t.drive.speed, push: t.drive.push, pause: t.pause, engine: t.engine_open
+        expansion: s.planner.open, start: maybe(s, s.planner.start), building: s.planner.building, ships: s.planner.ships
+        year: if s.planner.playing { starmap_navigator.planner.now(s) } else { s.planner.year }
+    }
+}
+
+priv fn goal_number(g: starmap_navigator.route.Goal) -> u64 { match g { .FewestHops => 0, .ShortestWay => 1, .SmallestHops => 2 } }
+
+/// Finds a star of a view. Notes down the ones that are gone.
+priv fn seek(s: starmap_navigator.App, p: Place, mut gone: Vec<str>) -> Option<u64> {
+    let found = starmap_navigator.notes.find(s, p.id)
+    if found.is_none() && !gone.contains(p.name) { gone.push(p.name.clone()) }
+    found
+}
+
+/// Shows a view exactly as it was. Says which stars are missing from the data now.
+pub fn open(mut s: starmap_navigator.App, v: View, mut cmds: ui.Cmds<starmap_navigator.Msg>) -> str {
+    let gone: Vec<str> = []
+    let centre = seek(s, v.centre, mut gone) ?? s.sun
+    let selected = seek(s, v.selected, mut gone) ?? centre
+    let from = seek(s, v.from, mut gone) ?? s.sun
+    let to: Option<u64> = if v.to is .Some(p) { seek(s, p, mut gone) } else { .None }
+    let start: Option<u64> = if v.start is .Some(p) { .Some(seek(s, p, mut gone) ?? centre) } else { .None }
+    s.shapes = v.shapes
+    let n = starmap_navigator.theme.number(s.theme)
+    if s.shapes_in[n] != v.shapes { s.shapes_in[n] = v.shapes; s.unsaved = true }
+    s.yaw = v.yaw
+    s.pitch = std.f32.max(-starmap_navigator.sky.STEEPEST, std.f32.min(starmap_navigator.sky.STEEPEST, v.pitch))
+    s.filter = starmap_navigator.filter.Filter { off: v.off, planets: v.planets, mild: v.mild }
+    s.travel.from = from
+    s.travel.to = if to == .Some(from) { .None } else { to }
+    s.travel.hop = std.f32.max(starmap_navigator.travel.LEAST_HOP, std.f32.min(starmap_navigator.travel.MOST_HOP, v.hop))
+    s.travel.kinds = if v.kinds == 0u32 { 1u32 } else { v.kinds }
+    for i in 0..3u64 { if starmap_navigator.panels.goal_name(i) == v.goal { s.travel.goal = starmap_navigator.panels.goal(i) } }
+    s.travel.pause = v.pause
+    s.travel.engine_open = v.engine
+    // The hops are counted from the selected star, so they come last.
+    s.travel.up_to = .None
+    s.travel.reach = .None
+    starmap_navigator.show_place(mut s, centre, selected, v.radius)
+    // This also works the clocks out.
+    starmap_navigator.travel.set_drive(mut s, starmap_navigator.engine.Drive { speed: v.speed, push: v.push })
+    starmap_navigator.planner.restore(mut s, v.expansion, start, v.building, v.ships, v.year, mut cmds)
+    starmap_navigator.travel.plan(mut s, true)
+    starmap_navigator.show_reach(mut s, v.reach, v.up_to)
+    if gone.is_empty() { "" } else { "Missing from the data now: ${std.text.join(gone, ", ")}" }
+}
+
+/// A first name for a new view. No two are the same.
+pub fn new_name(s: starmap_navigator.App) -> str {
+    let end: str = if s.planner.open { ", expansion" } else if s.travel.to is .Some(to) { ", route to ${starmap_navigator.panels.called(s, to)}" } else if s.travel.reach.is_some() { ", reach" } else { "" }
+    let name = "${s.catalog.stars[s.centre].name}, ${std.text.fmt_f32_fixed(s.radius, 0)} ly$end"
+    unique(s.shelf, name, .None)
+}
+
+/// The same name with a number, if another view has it already.
+pub fn unique(b: Shelf, name: str, but: Option<u64>) -> str {
+    let n: u64 = 1
+    loop {
+        let one = if n == 1 { name.clone() } else { "$name $n" }
+        let used = false
+        for i in 0..b.all.len() { if b.all[i].name == one && but != .Some(i) { used = true } }
+        if !used { return one }
+        n += 1
+    }
+}
+
+/// Keeps the list before a change, so it can be undone.
+priv fn before(mut b: Shelf, what: str) {
+    b.before = .Some(Before { all: b.all.clone(), what: what.clone() })
+    b.unsaved = true
+    b.missing = ""
+}
+
+/// Saves what is on the map, above the others, and asks for its name.
+pub fn save(mut s: starmap_navigator.App) {
+    let v = take(s, new_name(s))
+    // The field shows this name until another one is typed.
+    s.shelf.typed = ""
+    s.shelf.all.insert(0, move v) catch { NotFound { .. } => return }
+    s.shelf.open = true
+    s.shelf.naming = .Some(0)
+    s.shelf.before = .None
+    s.shelf.missing = ""
+    s.shelf.unsaved = true
+}
+
+pub fn rename(mut b: Shelf) {
+    let .Some(i) = b.naming else { return }
+    let name = std.text.trim(b.typed)
+    b.naming = .None
+    if i >= b.all.len() || name.is_empty() || name == b.all[i].name { return }
+    let fresh = unique(b, name, .Some(i))
+    b.all[i].name = fresh
+    b.unsaved = true
+}
+
+pub fn replace(mut s: starmap_navigator.App, i: u64) {
+    if i >= s.shelf.all.len() { return }
+    let name = s.shelf.all[i].name.clone()
+    before(mut s.shelf, "$name has the present view now.")
+    s.shelf.all[i] = take(s, name)
+}
+
+pub fn delete(mut b: Shelf, i: u64) {
+    if i >= b.all.len() { return }
+    before(mut b, "${b.all[i].name} is deleted.")
+    b.naming = .None
+    let _ = b.all.remove(i) catch { NotFound { .. } => return }
+}
+
+pub fn undo(mut b: Shelf) {
+    let old = b.before
+    b.before = .None
+    let .Some(was) = move old else { return }
+    b.all = was.all.clone()
+    b.naming = .None
+    b.unsaved = true
+}

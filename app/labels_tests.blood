@@ -1,0 +1,53 @@
+namespace starmap_navigator.labels
+
+priv fn wish(star: u64, x: f32, y: f32, always: bool) -> Wish { Wish { star, x, y, w: 80.0, always } }
+
+test "names never overlap, and the important ones always get a place" {
+    let many: Vec<Wish> = []
+    for i in 0..40u64 { many.push(wish(i, 300.0 + (i % 5).to_f32() * 6.0, 300.0 + (i / 5).to_f32() * 5.0, i < 6)) }
+    let named = place(many, [], [ui.Rect.new(280.0, 280.0, 40.0, 40.0)], ui.Rect.new(0.0, 0.0, 600.0, 600.0), 26)
+    let must: u64 = 0
+    for i in 0..named.len() {
+        if named[i].always { must += 1 }
+        assert !touch(named[i].at, ui.Rect.new(280.0, 280.0, 40.0, 40.0))
+        for j in 0..i { assert !touch(named[i].at, named[j].at) }
+    }
+    assert must == 6
+}
+
+test "a name stays on its side while it fits" {
+    let first = place([wish(1, 200.0, 200.0, false)], [], [ui.Rect.new(210.0, 180.0, 60.0, 30.0)], ui.Rect.new(0.0, 0.0, 600.0, 600.0), 26)
+    assert first.len() == 1 && first[0].slot == 1
+    // The other side is free again, but the name does not jump back.
+    let next = place([wish(1, 201.0, 200.0, false)], first, [], ui.Rect.new(0.0, 0.0, 600.0, 600.0), 26)
+    assert next[0].slot == 1
+}
+
+test "there are at most as many names as asked for" {
+    let many: Vec<Wish> = []
+    for i in 0..60u64 { many.push(wish(i, 100.0 + (i % 6).to_f32() * 150.0, 40.0 + (i / 6).to_f32() * 40.0, false)) }
+    assert place(many, [], [], ui.Rect.new(0.0, 0.0, 1200.0, 800.0), 26).len() == 26
+}
+
+test "a long name gets smaller letters, and many names are folded" {
+    let letters: Vec<f32> = Vec.filled(128, 0.5)
+    assert fitting(letters, "Tau Ceti", 276.0, 26.0, 17.0) == 26.0
+    let small = fitting(letters, "WISEP J223729.53-061434.2", 200.0, 26.0, 17.0)
+    assert small == 21.0
+    let (text, left) = folded(letters, "Alpha Cen C; Proxima Cen; GJ 551; HIP 70890", 10.0, 70.0, 2)
+    assert text == "Alpha Cen C, Proxima Cen," && left == 2
+    let (all, none) = folded(letters, "Alpha Cen C; Proxima Cen", 10.0, 70.0, 99)
+    assert all == "Alpha Cen C, Proxima Cen" && none == 0
+}
+
+test "a long name breaks into two lines at a space" {
+    let letters: Vec<f32> = Vec.filled(128, 0.5)
+    let (a, b) = halves(letters, "Tau Ceti", 10.0, 100.0)
+    assert a == "Tau Ceti" && b == ""
+    let (c, d) = halves(letters, "WISEA J235402.79+024014.1", 10.0, 100.0)
+    assert c == "WISEA" && d == "J235402.79+024014.1"
+    let (e, f) = halves(letters, "Alpha Centauri A and more", 10.0, 70.0)
+    assert e == "Alpha Centauri" && f == "A and more"
+    let (g, h) = halves(letters, "J235402.79+024014.1", 10.0, 50.0)
+    assert g == "J235402.79+024014.1" && h == ""
+}

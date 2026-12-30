@@ -1,0 +1,132 @@
+/// The editor for notes, without a window: writing, lists, undo, the clipboard, and that a note comes back as it was.
+namespace starmap_navigator
+
+extern service Editor { fn run(script: [u8], mut into: [u8]) -> u64 = "nav_note_try" }
+
+/// Runs an editor through some commands, one per line. "¶" is the Return key. Gives back the note as Markdown.
+priv fn write(script: str) -> str needs { Editor } {
+    let room: Vec<u8> = Vec.filled(20000, 0u8)
+    let n = Editor.run(std.bytes.of_str(script), mut room)
+    std.text.from_utf8_lossy(room[0..n])
+}
+
+/// What came out instead of the wanted text, or nothing.
+priv fn differs(script: str, wanted: str) -> str needs { Editor } {
+    let got = write(script)
+    if got == wanted { "" } else { "[$got] instead of [$wanted]" }
+}
+
+test "a note comes back as it was" {
+    provide { Editor } {
+        for note in [
+            "", "One line", "One\n\nTwo", "One\n\n<br>\n\nTwo", "# Big\n\n## Middle\n\n### Small\n\nText"
+            "> A quote\n> with two lines\n\nand text", "- one\n- two\n    - deeper\n        - and deeper\n- three", "1. one\n2. two\n    1. inside\n3. three"
+            "- [ ] open\n- [x] done", "Some **bold**, *italic* and ***both***", "**all of it**", "*a***b**", "A [link](https://example.org/a%28b%29) here", "[**bold** and *not*](https://example.org/)"
+            "\\# no heading", "\\- no list", "\\> no quote", "1\\. no number", "\\*stars\\* and \\_lines\\_ and \\[brackets\\](x) and a \\\\ and \\<br>", "Größe 5 · ünïcödé 🚀 α Centauri"
+        ] {
+            assert differs("load ${std.text.replace(note, "\n", "¶")}", note) == ""
+        }
+    }
+}
+
+test "the signs of Markdown are only text when a person types them in the middle" {
+    provide { Editor } {
+        assert differs("type 2 * 3 * 4 # 5 > 1", "2 \\* 3 \\* 4 # 5 > 1") == ""
+        assert differs("type a_b [c](d)", "a\\_b \\[c\\](d)") == ""
+    }
+}
+
+test "typing: Return goes on with a list and ends it in an empty line" {
+    provide { Editor } {
+        assert differs("type - one¶two¶¶text", "- one\n- two\n\ntext") == ""
+        assert differs("type 1. one¶two", "1. one\n2. two") == ""
+        assert differs("type [] water¶air", "- [ ] water\n- [ ] air") == ""
+        assert differs("type [x] water¶air", "- [x] water\n- [ ] air") == ""
+        assert differs("type # Name¶text", "# Name\n\ntext") == ""
+        assert differs("type > said¶more¶¶text", "> said\n> more\n\ntext") == ""
+        assert differs("type - a¶b\ntab\ntype ¶c¶¶d", "- a\n    - b\n    - c\n- d") == ""
+        assert differs("type - a¶b\ntab\nbacktab", "- a\n- b") == ""
+    }
+}
+
+test "Backspace at the beginning of a line takes its format away first" {
+    provide { Editor } {
+        assert differs("load > said\nselect 0 0\nback", "said") == ""
+        assert differs("load one¶¶- two\nselect 4 0\nback", "one\n\ntwo") == ""
+        assert differs("load one¶¶- two\nselect 4 0\nback 2", "onetwo") == ""
+        // The joined line is what its first letter was.
+        assert differs("load # one¶¶two\nselect 4 0\nback", "# onetwo") == ""
+        assert differs("type - a¶\nback\ntype b", "- a\n\nb") == ""
+        // The whole line, not only its first word, and undo brings both back.
+        assert differs("load # one¶¶- two\nselect 4 0\nback\nback\nselect 5 0\nstate", "1") == ""
+        assert differs("load # one¶¶> two¶¶- three\nselect 2 4\nback\nundo", "# one\n\n> two\n\n- three") == ""
+    }
+}
+
+test "the buttons: kinds of paragraphs, bold, italic, links and checkboxes" {
+    provide { Editor } {
+        assert differs("load one¶¶two\nselect 0 7\ndo 4", "> one\n> two") == ""
+        assert differs("load > one¶> two\nselect 0 7\ndo 4", "one\n\ntwo") == ""
+        assert differs("load a word\nselect 2 4\ndo 16", "a **word**") == ""
+        assert differs("load a **word**\nselect 2 4\ndo 16", "a word") == ""
+        assert differs("load a **word**\nselect 0 6\ndo 16", "**a word**") == ""
+        assert differs("type a \ndo 32\ntype b\ndo 32\ntype  c", "a *b* c") == ""
+        assert differs("load the Sun\nselect 4 3\nlink example.org/sun", "the [Sun](https://example.org/sun)") == ""
+        assert differs("load the [Sun](https://example.org/)\nselect 5 0\nlink ", "the Sun") == ""
+        assert differs("type see \nlink https://example.org/", "see [https://example.org/](https://example.org/)") == ""
+        assert differs("load - [ ] a¶- [ ] b\nselect 2 0\ntick", "- [ ] a\n- [x] b") == ""
+        assert differs("do 5\ntype first", "- first") == ""
+        // 1 is a heading, 16 bold, 256 a selection.
+        assert differs("load # A **b**\nselect 2 1\nstate", "273") == ""
+    }
+}
+
+test "nothing but web and mail addresses becomes a link" {
+    provide { Editor } {
+        for bad in ["file:///etc/passwd", "javascript:alert(1)", "just words", "x-apple.systempreferences:abc"] { assert differs("load Sun\nselect 0 3\nlink $bad", "Sun") == "" }
+        assert differs("load Sun\nselect 0 3\nlink mailto:a@example.org", "[Sun](mailto:a@example.org)") == ""
+        assert differs("load [Sun](file:///etc/passwd)", "\\[Sun\\](file:///etc/passwd)") == ""
+    }
+}
+
+test "undo and redo, also for formats" {
+    provide { Editor } {
+        assert differs("type one\ntype  two\nundo", "one") == ""
+        assert differs("load a word\nselect 2 4\ndo 16\nundo", "a word") == ""
+        assert differs("load a word\nselect 2 4\ndo 16\nundo\nredo", "a **word**") == ""
+        assert differs("load one\ndo 5\nundo", "one") == ""
+        assert differs("load - [ ] a\nselect 0 0\ntick\nundo", "- [ ] a") == ""
+        assert differs("load one\nselect 3 0\nhtml <h1>Big</h1><p>x</p>\nundo", "one") == ""
+        // Another note never comes back with undo.
+        assert differs("load one\ntype  more\nload two\nundo", "two") == ""
+    }
+}
+
+test "pasting keeps the formats that a note knows and drops the rest" {
+    provide { Editor } {
+        assert differs("html <h2>Title</h2><p>Some <b>bold</b> and <em>slanted</em>&nbsp;text &amp; more</p>", "## Title\n\nSome **bold** and *slanted* text & more") == ""
+        assert differs("html <ul><li>a<ul><li>b</li></ul></li><li>c</li></ul><ol><li>x</li><li>y</li></ol>", "- a\n    - b\n- c\n1. x\n2. y") == ""
+        assert differs("html <blockquote><p>one</p><p>two</p></blockquote>after", "> one\n> two\n\nafter") == ""
+        assert differs("html <ul><li><input type=\"checkbox\"> a</li><li><input type=\"checkbox\" checked> b</li></ul>", "- [ ] a\n- [x] b") == ""
+        assert differs("html <p>See <a href=\"https://example.org/\">this</a> and <a href=\"javascript:x()\">that</a></p>", "See [this](https://example.org/) and that") == ""
+        // Pictures, scripts, styles and colours.
+        assert differs("html <style>p{color:red}</style><script>x()</script><p style=\"color:red\">red<img src=\"https://example.org/a.png\"></p>", "red") == ""
+        // Google Docs puts a bold tag that isn't bold around everything.
+        assert differs("html <b style=\"font-weight:normal\"><p><span style=\"font-weight:700\">b</span><span style=\"font-weight:400\"> n</span></p></b>", "**b** n") == ""
+        assert differs("html <p>broken <b>tag", "broken **tag**") == ""
+        assert differs("rtf {\\rtf1\\ansi{\\fonttbl\\f0 Helvetica;\\f1 Helvetica-Bold;}\\f0 a \\f1\\b bold\\b0\\f0  word}", "a **bold** word") == ""
+        assert differs("text one¶two", "one\n\ntwo") == ""
+        // Into the middle of a line, and over words that become a link.
+        assert differs("load - ab\nselect 1 0\nhtml <p>X</p>", "- aXb") == ""
+        assert differs("load - ab\nselect 0 0\nhtml <p>X</p>", "- Xab") == ""
+        assert differs("load the Sun\nselect 4 3\ntext https://example.org/", "the [Sun](https://example.org/)") == ""
+    }
+}
+
+test "copying from one note to another keeps everything" {
+    provide { Editor } {
+        let all = "# T¶¶Some **bold**¶¶> quote¶¶- a¶    - b¶- [x] c"
+        assert differs("load $all\nselect 0 100\ncopy\nload \npaste", std.text.replace(all, "¶", "\n")) == ""
+        assert differs("load $all\nselect 0 100\ncopyhtml\nload \npaste", "# T\n\nSome **bold**\n\n> quote\n\n- a\n- b\n- [x] c") == ""
+    }
+}

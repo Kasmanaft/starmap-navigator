@@ -1,0 +1,101 @@
+namespace starmap_navigator.theme
+
+test "every theme has its fonts, each in its own slot" {
+    provide { std.sys.Host } {
+        let themes = all()
+        for i in 0..themes.len() {
+            let files = fonts(themes[i])
+            assert files.len() == 6
+            for j in 0..files.len() {
+                assert std.sys.Fs.exists("../fonts/${files[j].file}")?
+                for k in 0..j { assert files[k].face != files[j].face }
+            }
+        }
+    }
+}
+
+/// The contrast between two colours, as the Web Content Accessibility Guidelines work it out.
+priv fn contrast(a: ui.Color, b: ui.Color) -> f32 {
+    let x = 0.2126 * a.r + 0.7152 * a.g + 0.0722 * a.b + 0.05
+    let y = 0.2126 * b.r + 0.7152 * b.g + 0.0722 * b.b + 0.05
+    if x > y { x / y } else { y / x }
+}
+
+test "text is easy to read in every theme" {
+    let themes = all()
+    for i in 0..themes.len() {
+        let t = of(themes[i])
+        assert contrast(t.text, t.ground) >= 4.5 && contrast(t.quiet, t.ground) >= 4.5 && contrast(t.quiet, t.panel) >= 4.5
+        assert contrast(t.label, t.ground) >= 4.5 && contrast(t.accent, t.ground) >= 4.5 && contrast(t.route, t.ground) >= 4.5
+        assert contrast(t.on_accent, t.accent) >= 4.5 && contrast(t.quiet, t.base) >= 4.5 && contrast(t.accent, t.base) >= 4.5 && contrast(t.title_ink, t.ground) >= 4.5
+    }
+    // The blue strip of Chart has colours of its own.
+    let blue = starmap_navigator.theme_chart.strip()
+    assert contrast(blue.text, blue.ground) >= 4.5 && contrast(blue.quiet, blue.ground) >= 4.5 && contrast(blue.label, blue.ground) >= 4.5 && contrast(blue.route, blue.ground) >= 4.5 && contrast(blue.on_route, blue.route) >= 4.5
+    // The parchment of Dark, also where it is darkest, and its red buttons.
+    let paper = starmap_navigator.theme_dark.sheet()
+    for ground in [paper.ground, starmap_navigator.theme_dark.PAPER_EDGE] {
+        assert contrast(paper.text, ground) >= 4.5 && contrast(paper.quiet, ground) >= 4.5 && contrast(paper.accent, ground) >= 4.5
+    }
+    let dark = starmap_navigator.theme_dark.theme()
+    assert contrast(paper.on_accent, paper.accent) >= 4.5 && contrast(dark.on_lit, dark.lit) >= 4.5
+    // The keys and the casing of Green, on and off.
+    let case = starmap_navigator.theme_green.case()
+    let (key, ink) = (starmap_navigator.theme_green.KEY, starmap_navigator.theme_green.KEY_INK)
+    assert contrast(case.text, case.ground) >= 4.5 && contrast(case.on_accent, case.accent) >= 4.5 && contrast(case.on_route, case.route) >= 4.5 && contrast(ink, key) >= 4.5
+    // The stamps of Blood, and its buttons that are off.
+    let blood = starmap_navigator.theme_blood.theme()
+    assert contrast(blood.on_lit, blood.lit) >= 4.5 && contrast(blood.label, blood.panel) >= 4.5
+}
+
+test "labels of Blood begin with a small letter, but short forms keep theirs" {
+    let t = of(.Blood)
+    for pair in [("Red dwarfs", "red dwarfs"), ("GJ 667 C", "GJ 667 C"), ("K", "K"), ("", ""), ("25 ly", "25 ly"), ("With their distance from the Sun", "with their distance from the Sun")] {
+        assert starmap_navigator.panels.low(t, pair.0) == pair.1
+        assert starmap_navigator.panels.low(of(.Bridge), pair.0) == pair.0
+    }
+}
+
+test "worn edges stay close to the stamp, and are the same each time" {
+    for (w, h) in [(24.0f32, 22.0f32), (120.0, 32.0), (268.0, 32.0), (60.0, 3.0)] {
+        let first: Vec<ui.engine.TriInst> = []
+        let again: Vec<ui.engine.TriInst> = []
+        starmap_navigator.theme_blood.worn(mut first, 0.0, 0.0, w, h, ui.Color.clear())
+        starmap_navigator.theme_blood.worn(mut again, 0.0, 0.0, w, h, ui.Color.clear())
+        assert first.len() > 4 && first.len() == again.len()
+        for i in 0..first.len() {
+            let (x, y) = (std.simd.f32x2.lane(first[i].b, 0), std.simd.f32x2.lane(first[i].b, 1))
+            assert x == std.simd.f32x2.lane(again[i].b, 0) && y == std.simd.f32x2.lane(again[i].b, 1)
+            assert x >= -1.2 && x <= w + 1.2 && y >= -1.2 && y <= h + 1.2
+        }
+    }
+}
+
+/// Where the ball of all stars ends on the map. Near ones look a little farther out than the radius.
+test "the arch of Dark never hides a star inside the radius" {
+    for size in [ui.Size { w: 470.0, h: 443.0 }, ui.Size { w: 818.0, h: 446.0 }, ui.Size { w: 810.0, h: 626.0 }, ui.Size { w: 1290.0, h: 806.0 }, ui.Size { w: 1500.0, h: 500.0 }] {
+        let p = starmap_navigator.theme_dark.place(size)
+        assert p.reach >= 150.0
+        for i in 0..72u64 {
+            let (s, c) = std.f32.sin_cos(i.to_f32() * 0.0872665)
+            let (x, y) = (p.x + c * p.reach * 1.053, p.y + s * p.reach * 1.053)
+            assert y > size.h || starmap_navigator.theme_dark.is_inside(size, x, y)
+        }
+        assert !starmap_navigator.theme_dark.is_inside(size, 20.0, 20.0) && !starmap_navigator.theme_dark.is_inside(size, size.w - 20.0, 20.0)
+    }
+}
+
+test "travel is easy to read, and the colours of the hops go evenly from light to dark" {
+    let themes = all()
+    for i in 0..themes.len() {
+        let t = of(themes[i])
+        assert contrast(t.route, t.panel) >= 4.5 && contrast(t.on_route, t.route) >= 4.5 && contrast(t.accent, t.panel) >= 4.5 && contrast(t.text, t.panel) >= 4.5
+        let last: f32 = 1000.0
+        for k in 0..=20u64 {
+            let c = contrast(starmap_navigator.sky.blend(t.reach, k.to_f32() / 20.0), t.ground)
+            // Each step is darker than the one before, and the darkest is still easy to see.
+            assert c < last && c >= 3.0
+            last = c
+        }
+    }
+}

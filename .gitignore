@@ -1,0 +1,12 @@
+# Working papers, not for the public repository
+SPEC.md
+design/
+
+# Builds
+*.app
+build/
+.DS_Store
+
+# Never commit a merged star table: see data/README.md
+nearby-stars.csv
+nearby-planets.csv

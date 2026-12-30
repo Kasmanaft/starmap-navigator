@@ -1,0 +1,105 @@
+/// Draws the window to a PNG without opening one, to look at a theme:
+/// blood run --release starmap_navigator.picture.main -- FOLDER OUT.png RADIUS CENTRE SELECTED [MORE...]
+/// MORE can be: shapes, planets, mild, neighbours, filtered, names, only=GROUP, off=GROUP, search=TEXT, small,
+/// from (the selected star), to (the selected star), select=NAME, hop=LY, kind=KIND, shortest, smallest,
+/// speed=STEP, push=STEP, pause=YEARS, engine, reach, upto=HOPS, strip=STOP,
+/// notes (without their text, which macOS draws), scratchpad, allnotes, link, views, save, named,
+/// expansion, year=YEAR, ships=SHIPS, building=YEARS,
+/// bridge, dial, chart, dark, green, blood (the theme), list, sort=COLUMN, settings, about, fold, wide=POINTS, high=POINTS.
+namespace starmap_navigator.picture
+
+priv fn number_after(text: str, start: str) -> Option<f32> {
+    if !text.starts_with(start) { return .None }
+    .Some(std.num.parse_f32(text[start.len()..text.len()]) catch { std.Malformed { .. } => return .None })
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() < 5 { std.sys.Stdio.write_out("Give the project folder, the picture's path, a radius, the centre and the selected star.\n")?; return 1 }
+    let catalog = starmap_navigator.catalog.open("${args[0]}/data") catch {
+        std.sys.IoError { path, .. } => { std.sys.Stdio.write_out("Cannot read $path\n")?; return 1 }
+        e => { std.sys.Stdio.write_out("${starmap_navigator.catalog.explain(e)}\n")?; return 1 }
+    }
+    let radius = std.num.parse_f32(args[2]) catch { std.Malformed { .. } => { std.sys.Stdio.write_out("The radius is not a number.\n")?; return 1 } }
+    let .Some(centre) = starmap_navigator.catalog.index_of(catalog.stars, args[3]) else { std.sys.Stdio.write_out("No star is called ${args[3]}.\n")?; return 1 }
+    let .Some(selected) = starmap_navigator.catalog.index_of(catalog.stars, args[4]) else { std.sys.Stdio.write_out("No star is called ${args[4]}.\n")?; return 1 }
+    let s = starmap_navigator.start(move catalog)
+    s.still = true
+    let none: ui.Cmds<starmap_navigator.Msg> = ui.Cmds.new()
+    starmap_navigator.on(mut s, .Radius { ly: radius }, mut none)
+    starmap_navigator.on(mut s, .Centre { star: centre }, mut none)
+    starmap_navigator.on(mut s, .Pick { star: selected }, mut none)
+    let w: f32 = 1440.0
+    let h: f32 = 900.0
+    for i in 5..args.len() {
+        let more = args[i]
+        if more == "small" { w = 1100.0; h = 720.0 }
+        if number_after(more, "wide=") is .Some(n) { w = n }
+        if number_after(more, "high=") is .Some(n) { h = n }
+        s.window = ui.Size { w, h }
+        let msg: starmap_navigator.Msg = match more {
+            "shapes" => .Shapes
+            "planets" => .WithPlanets
+            "mild" => .WithMildPlanets
+            "neighbours" => .Show { tab: .Neighbours }
+            "notes" => .Show { tab: .Notes }
+            "scratchpad" => .Page { page: .Pad }
+            "allnotes" => .Page { page: .All }
+            "link" => .Linking { open: true }
+            "views" => .Shelf { open: true }
+            "save" => .SaveView
+            "named" => .Named { keep: true }
+            "filtered" => .NearFiltered
+            "names" => .AllNames
+            "from" => .StartHere { star: s.selected }
+            "to" => .RouteHere { star: s.selected }
+            "shortest" => .Goal { goal: .ShortestWay }
+            "smallest" => .Goal { goal: .SmallestHops }
+            "engine" => .Engine
+            "reach" => .Reach { on: true }
+            "bridge" => .Theme { id: .Bridge }
+            "dial" => .Theme { id: .Dial }
+            "chart" => .Theme { id: .Chart }
+            "dark" => .Theme { id: .Dark }
+            "green" => .Theme { id: .Green }
+            "blood" => .Theme { id: .Blood }
+            "list" => .Stars
+            "expansion" => .Expansion { on: true }
+            "settings" => .Settings { open: true }
+            "about" => .About
+            "fold" => .Fold
+            _ => if more.starts_with("search=") { .Search { text: more[7..more.len()].clone() } }
+                else if more.starts_with("only=") { .Only { group: (more.byte(5) - 48u8).to_u64() } }
+                else if more.starts_with("off=") { .Flip { group: (more.byte(4) - 48u8).to_u64() } }
+                else if more.starts_with("select=") { .Pick { star: starmap_navigator.catalog.index_of(s.catalog.stars, more[7..more.len()]) ?? s.sun } }
+                else if number_after(more, "hop=") is .Some(n) { .Hop { ly: n } }
+                else if number_after(more, "kind=") is .Some(n) { .Stop { kind: n.to_u64() } }
+                else if number_after(more, "speed=") is .Some(n) { .Speed { step: n } }
+                else if number_after(more, "push=") is .Some(n) { .Push { step: n } }
+                else if number_after(more, "pause=") is .Some(n) { .Pause { years: n } }
+                else if number_after(more, "upto=") is .Some(n) { .UpTo { hops: n } }
+                else if number_after(more, "sort=") is .Some(n) { .SortBy { by: match n.to_u64() { 0 => .Far, 1 => .Name, 2 => .Heat, _ => .Planets } } }
+                else if number_after(more, "year=") is .Some(n) { .Year { year: n } }
+                else if number_after(more, "ships=") is .Some(n) { .Ships { number: n } }
+                else if number_after(more, "building=") is .Some(n) { .Building { years: n } }
+                else if number_after(more, "strip=") is .Some(n) { .Strip { by: n, most: n } }
+                else { .CloseChoices }
+        }
+        starmap_navigator.on(mut s, move msg, mut none)
+        while s.planner.work.is_some() { starmap_navigator.on(mut s, .Grow, mut none) }
+    }
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(w, h, "picture", if starmap_navigator.theme.of(s.theme).dark { .Dark } else { .Light }, ui.SurfaceMode.Headless {})
+        if !sh.is_open() { std.sys.Stdio.write_out("no drawing surface\n")?; return 2 }
+        let fonts = starmap_navigator.theme.fonts(s.theme)
+        for i in 0..fonts.len() { let _ = sh.font(fonts[i].face, "${args[0]}/fonts/${fonts[i].file}", 0u8) }
+        s.widths = starmap_navigator.measure(sh.host_text(), s.theme)
+        let scene = ui.Scene.open<starmap_navigator.Msg>(64, w, h)
+        let kind = scene.step_host_with(s, mut sh, starmap_navigator.draw)
+        let _ = sh.present_offscreen(mut scene, kind, scene.wants_frame())
+        let ok = sh.screenshot(args[1])
+        std.sys.Stdio.write_out("picture ${ok}\n")?
+        sh.close()
+    }
+    0
+}

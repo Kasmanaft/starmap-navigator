@@ -1,0 +1,84 @@
+/// Checks the joined data against values that were worked out separately in Python.
+namespace starmap_navigator.catalog
+
+priv fn within(stars: [Star], c: u64, r: f32) -> u64 {
+    let n: u64 = 0
+    for i in 0..stars.len() { if starmap_navigator.route.gap(stars[i].at, stars[c].at) <= r { n += 1 } }
+    n
+}
+
+test "the files join to the full table" {
+    provide { std.sys.Host } {
+        let all = starmap_navigator.samples.catalog()
+        let stars = all.stars.view_of()
+        assert stars.len() == 10011 && all.planets.len() == 542
+        let .Some(sun) = index_of(stars, "Sun") else { assert false; return }
+        assert within(stars, sun, 5.0) == 4 && within(stars, sun, 25.0) == 190
+        assert within(stars, sun, 50.0) == 1382 && within(stars, sun, 100.0) == 10011
+        let .Some(tee) = index_of(stars, "Teegarden's Star") else { assert false; return }
+        assert within(stars, tee, 22.0) == 136
+
+        let kinds: Vec<u64> = Vec.filled(4, 0)
+        let hosts: u64 = 0
+        let near_hosts: u64 = 0
+        let red_near_tee: u64 = 0
+        for i in 0..stars.len() {
+            if stars[i].kind == .Red { kinds[0] += 1 }
+            if stars[i].kind == .Orange { kinds[1] += 1 }
+            if stars[i].kind == .WhiteDwarf { kinds[2] += 1 }
+            if stars[i].kind == .Brown { kinds[3] += 1 }
+            if stars[i].planets > 0 {
+                hosts += 1
+                if starmap_navigator.route.gap(stars[i].at, stars[sun].at) <= 25.0 { near_hosts += 1 }
+            }
+            if stars[i].kind == .Red && starmap_navigator.route.gap(stars[i].at, stars[tee].at) <= 22.0 { red_near_tee += 1 }
+        }
+        assert kinds[0] == 6763 && kinds[1] == 1105 && kinds[2] == 476 && kinds[3] == 792
+        assert hosts == 325 && near_hosts == 41 && red_near_tee == 76
+        let .Some(p) = index_of(stars, "Proxima Centauri") else { assert false; return }
+        assert stars[p].spectral_type == "M5.5Ve" && stars[p].other_names.contains("GJ 551")
+        assert stars[p].id == "Gaia DR3 5853498713190525696" && stars[p].spectral_type_estimate == ""
+        assert index_of(stars, "Alpha Centauri A").is_some()
+    }
+}
+
+const HEAD: str = "star_id,distance_ly,distance_error_ly,x_ly,y_ly,z_ly,galactic_x_ly,galactic_y_ly,galactic_z_ly,type,temperature_K,temperature_source,radius_sun,radius_source,mass_sun,mass_source,light_output_sun,map_colour,spectral_type_estimate,age_gyr,age_source,planets,small_mild_planets,system,absolute_brightness_G,colour_BP_RP,radial_velocity_km_s,ra_deg,dec_deg,motion_ra_mas_yr,motion_dec_mas_yr,notes"
+const WORLDS: str = "planet,host_name,star_id,distance_ly,year_days,orbit_au,mass_earth,mass_kind,radius_earth,energy_earth,energy_source,average_temperature_K,small_and_mild,year_announced\n"
+
+/// A line of a table: the kind, the temperature, the light output, the system and the notes can be chosen.
+priv fn row(id: str, kind: str, heat: str, light: str, notes: str) -> str {
+    "$id,4.2,,1,2,3,4,5,6,$kind,$heat,published,0.2,published,0.1,estimate,$light,#FF8040,M5,,,1,0,7,,,,,,,,$notes\n"
+}
+
+/// Rows of names.csv for stars that Gaia measured have no place.
+priv fn placeless(line: str) -> str { line.replace(",4.2,,1,2,3,4,5,6,", ",,,,,,,,,") }
+
+priv fn joined(stars: str, names: str, planets: str) -> Result<Catalog, Error> { try { join(std.bytes.of_str(stars), std.bytes.of_str(names), std.bytes.of_str(planets))? } }
+
+test "rows join by the rules, and an empty cell is never zero" {
+    let stars = "$HEAD\n${row("a", "red dwarf", "3000", "0.04", "one")}${row("b", "red dwarf", "3100", "0.5", "")}"
+    // The names file has its columns in another order, which must not matter.
+    let names = "name,other_names,spectral_type,$HEAD\nAlpha,\"A, first\",M4,${placeless(row("a", "white dwarf", "", "", "two"))},,,${placeless(row("b", "", "9999", "", ""))}Gamma,,,${row("c", "strange", "", "", "")}"
+    let worlds = "${WORLDS}a b,Alpha,b,,10,0.5,1,at least,,,,,yes,2020\n"
+    let .Some(all) = joined(stars, names, worlds).ok() else { assert false; return }
+    assert all.stars.len() == 3
+    let a = all.stars[0]
+    assert a.name == "Alpha" && a.other_names == "A, first" && a.spectral_type_estimate == "" && a.notes == "one; two"
+    // The type came from names.csv, so everything physical does too, the empty temperature included.
+    assert a.kind == .WhiteDwarf && a.temperature.n.is_none() && a.light_output.is_none()
+    let b = all.stars[1]
+    assert b.name == "b" && b.kind == .Red && (b.temperature.n ?? 0.0) == 3100.0 && b.spectral_type_estimate == "M5"
+    assert all.stars[2].name == "Gamma" && all.stars[2].kind == .Unknown && all.stars[2].objects_in_system == 3
+    assert (all.planets[0].energy.n ?? 0.0) == 2.0 && all.planets[0].energy.source == "estimate" && all.planets[0].small_and_mild
+}
+
+test "broken files are reported and never guessed" {
+    let good = "$HEAD\n${row("a", "red dwarf", "3000", "0.04", "")}"
+    let names = "name,other_names,spectral_type,$HEAD\n"
+    assert joined(good, names, WORLDS).is_ok()
+    assert joined("", names, WORLDS).err() is .Some(.Empty { .. })
+    assert joined("star_id\na\n", names, WORLDS).err() is .Some(.MissingColumn { .. })
+    assert joined("$HEAD\na,1,2\n", names, WORLDS).err() is .Some(.BadRow { .. })
+    assert joined("$HEAD\n${row("a", "red dwarf", "hot", "", "")}", names, WORLDS).err() is .Some(.BadCell { .. })
+    assert joined("$HEAD\na,4.2,,1,2,3,,5,6,,,,,,,,,,,,,,,,,,,,,,,\n", names, WORLDS).err() is .Some(.BadCell { .. })
+}

@@ -1,0 +1,155 @@
+/// Expected counts were worked out separately in Python.
+namespace starmap_navigator.expansion
+
+/// The first version, which compares every star with every other. The fast one must give the same years.
+priv fn slowly(at: [math.Vec3], stop: [bool], start: u64, p: Plan) -> Vec<f64> {
+    if p.ships == 0 { return wave(at, stop, start, p) }
+    let n = at.len()
+    let year: Vec<f64> = Vec.filled(n, NEVER)
+    let launch: Vec<f64> = Vec.filled(n, NEVER)
+    year[start] = 0.0
+    launch[start] = 0.0
+    while true {
+        // The next base to launch. Equal years: the one that comes first in the table.
+        let u = n
+        for i in 0..n { if launch[i] < NEVER && (u == n || launch[i] < launch[u]) { u = i } }
+        if u == n { break }
+        let sent: u64 = 0
+        while sent < p.ships {
+            let best = n
+            let near: f32 = 0.0
+            for v in 0..n {
+                if !stop[v] || year[v] < NEVER { continue }
+                let d = starmap_navigator.route.gap(at[u], at[v])
+                if d <= p.hop && (best == n || d < near) { best = v; near = d }
+            }
+            if best == n { break }
+            year[best] = launch[u] + starmap_navigator.engine.trip(p.drive, near.to_f64()).outside
+            launch[best] = year[best] + p.pause
+            sent += 1
+        }
+        launch[u] = if sent == 0 { NEVER } else { launch[u] + p.pause }
+    }
+    year
+}
+
+priv fn wave(at: [math.Vec3], stop: [bool], start: u64, p: Plan) -> Vec<f64> {
+    let n = at.len()
+    let year: Vec<f64> = Vec.filled(n, NEVER)
+    let done: Vec<bool> = Vec.filled(n, false)
+    year[start] = 0.0
+    while true {
+        let u = n
+        for i in 0..n { if !done[i] && year[i] < NEVER && (u == n || year[i] < year[u]) { u = i } }
+        if u == n { break }
+        done[u] = true
+        let leave = year[u] + (if u == start { 0.0 } else { p.pause })
+        for v in 0..n {
+            if done[v] || !stop[v] { continue }
+            let d = starmap_navigator.route.gap(at[u], at[v])
+            if d > p.hop { continue }
+            let y = leave + starmap_navigator.engine.trip(p.drive, d.to_f64()).outside
+            if y < year[v] { year[v] = y }
+        }
+    }
+    year
+}
+
+/// Works everything out in one go.
+priv fn whole(at: [math.Vec3], stop: [bool], start: u64, p: Plan) -> Spread {
+    let w = begin(at, stop, start, p)
+    while !w.step(1000000000) {}
+    w.out
+}
+
+priv fn counts(at: [math.Vec3], stop: [bool], start: u64, p: Plan) -> Vec<u64> {
+    let s = whole(at, stop, start, p)
+    [s.bases(y) for y in [50.0f64, 100.0, 200.0, 500.0, 1000.0]]
+}
+
+test "expansion from the Sun reaches the checked number of stars" {
+    provide { std.sys.Host } {
+        let stars = starmap_navigator.samples.catalog().stars
+        let at: Vec<math.Vec3> = [s.at for s in stars]
+        let any: Vec<bool> = Vec.filled(stars.len(), true)
+        let sun = starmap_navigator.catalog.index_of(stars, "Sun") ?? 0
+        assert counts(at, any, sun, Plan {}) == [14, 40, 159, 1959, 9991]
+        assert counts(at, any, sun, Plan { ships: 5 }) == [6, 27, 138, 1668, 9966]
+        assert counts(at, any, sun, Plan { ships: 2 }) == [5, 11, 87, 1225, 9532]
+        assert counts(at, any, sun, Plan { ships: 1 }) == [3, 6, 39, 674, 6553]
+    }
+}
+
+/// Each ship must come from a base that was ready, over a hop that is allowed, and take as long as the engine says.
+priv fn makes_sense(at: [math.Vec3], s: Spread, p: Plan) -> str {
+    if s.order[0] != s.start || s.from[s.start] != s.start || s.hops[s.start] != 0u32 { return "the start is wrong" }
+    for i in 1..s.order.len() {
+        let v = s.order[i]
+        let u = s.from[v]
+        let ly = starmap_navigator.route.gap(at[u], at[v])
+        if s.year[v] < s.year[s.order[i - 1]] { return "the order is wrong at $i" }
+        if ly > p.hop || s.hops[v] != s.hops[u] + 1u32 { return "the hop to $v is wrong" }
+        if s.left[v] < s.year[u] + (if u == s.start { 0.0 } else { p.pause }) - 0.000001 { return "the ship to $v leaves too early" }
+        if std.f64.abs(s.year[v] - s.left[v] - starmap_navigator.engine.trip(p.drive, ly.to_f64()).outside) > 0.000001 { return "the flight to $v takes too long" }
+    }
+    ""
+}
+
+test "the fast search gives the same years as comparing every star with every other" {
+    provide { std.sys.Host } {
+        let stars = starmap_navigator.samples.catalog().stars
+        let at: Vec<math.Vec3> = [s.at for s in stars]
+        let sun = starmap_navigator.catalog.index_of(stars, "Sun") ?? 0
+        let tau = starmap_navigator.catalog.index_of(stars, "Tau Ceti") ?? 0
+        let slow_ship = starmap_navigator.engine.Drive { speed: 0.9, push: 0.05 }
+        let plans = [Plan { ships: 3 }, Plan { hop: 7.0, pause: 0.0 }, Plan { hop: 20.0, ships: 1, pause: 55.0 }, Plan { hop: 16.0, drive: slow_ship }, Plan { hop: 16.0, drive: slow_ship, ships: 20, pause: 0.0 }]
+        for k in 0..plans.len() {
+            let p = plans[k]
+            let stop: Vec<bool> = [k < 2 || (if k == 2 { s.planets > 0 } else { s.kind == .Orange }) for s in stars]
+            let start = if k % 2 == 0 { sun } else { tau }
+            let fast = whole(at, stop, start, p)
+            assert makes_sense(at, fast, p) == ""
+            let slow = slowly(at, stop, start, p)
+            for i in 0..slow.len() { assert slow[i] == fast.year[i] }
+        }
+    }
+}
+
+test "a hop that connects all, and one that is a little shorter and doesn't" {
+    provide { std.sys.Host } {
+        let stars = starmap_navigator.samples.catalog().stars
+        let at: Vec<math.Vec3> = [s.at for s in stars]
+        let sun = starmap_navigator.catalog.index_of(stars, "Sun") ?? 0
+        for k in 0..3u64 {
+            let stop: Vec<bool> = [match k { 0 => true, 1 => s.kind == .Orange, _ => s.planets > 0 } for s in stars]
+            let first = whole(at, stop, sun, Plan { hop: 6.0 })
+            let .Some(need) = first.enough else { assert false; return }
+            assert first.order.len() < first.allowed
+            let good = whole(at, stop, sun, Plan { hop: need + 0.001 })
+            assert good.order.len() == good.allowed && good.enough.is_none()
+            let bad = whole(at, stop, sun, Plan { hop: need - 0.001 })
+            assert bad.order.len() < bad.allowed
+        }
+    }
+}
+
+test "small slices lead to the same result as one big one" {
+    provide { std.sys.Host } {
+        let stars = starmap_navigator.samples.catalog().stars
+        let at: Vec<math.Vec3> = [s.at for s in stars]
+        let any: Vec<bool> = Vec.filled(stars.len(), true)
+        let one = whole(at, any, 0, Plan { hop: 7.0 })
+        let w = begin(at, any, 0, Plan { hop: 7.0 })
+        let slices: u64 = 1
+        while !w.step(5000) { slices += 1 }
+        assert slices > 20 && w.out.year == one.year && w.out.from == one.from && w.out.order == one.order && w.out.enough == one.enough
+    }
+}
+
+test "years without a base, and a start that is alone" {
+    let at = [math.Vec3.ZERO, math.Vec3.new(6.0, 0.0, 0.0), math.Vec3.new(50.0, 0.0, 0.0)]
+    let alone = whole(at, [false, false, false], 0, Plan {})
+    assert alone.allowed == 1 && alone.order == [0] && alone.enough.is_none() && alone.last() == 0.0
+    let two = whole(at, [true, true, true], 0, Plan {})
+    assert two.bases(29.9) == 1 && two.bases(30.0) == 2 && two.order == [0, 1] && std.f32.abs((two.enough ?? 0.0) - 44.0) < 0.001
+}

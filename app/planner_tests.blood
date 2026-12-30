@@ -1,0 +1,275 @@
+/// The expansion planner in the app: opening, playing, working between frames, and what it leaves alone.
+namespace starmap_navigator
+
+/// Works like the window: hands back what the app sent to itself, until nothing is left to work out.
+priv fn work(mut s: App) -> u64 {
+    let slices: u64 = 0
+    while s.planner.work.is_some() { do_it(mut s, .Grow); slices += 1 }
+    slices
+}
+
+/// Lets the time pass in frames of 16 ms. Says how many frames it took until it stopped.
+priv fn watch(mut s: App, most: u64) -> u64 {
+    for i in 0..most {
+        if !s.planner.playing { return i }
+        s.now_ns += 16000000
+        do_it(mut s, .Pass)
+    }
+    most
+}
+
+priv fn bases(s: App) -> u64 { if s.planner.spread is .Some(r) { r.bases(starmap_navigator.planner.now(s)) } else { 0 } }
+
+test "playing goes through the whole expansion in twenty seconds, stops, and begins again" {
+    provide { std.sys.Host } {
+        let s = start(starmap_navigator.samples.catalog())
+        do_it(mut s, .Expansion { on: true })
+        let _ = work(mut s)
+        assert s.planner.playing && s.planner.year == 0.0 && bases(s) == 1
+        let frames = watch(mut s, 2000)
+        assert frames > 1240 && frames < 1260
+        assert starmap_navigator.planner.now(s) == 1068.0 && bases(s) == 10000
+        do_it(mut s, .Play)
+        assert s.planner.playing && s.planner.year == 0.0
+        let _ = watch(mut s, 100)
+        do_it(mut s, .Play)
+        let year = s.planner.year
+        assert !s.planner.playing && year > 80.0 && year < 90.0
+        // It goes on where it was. Moving the slider stops it.
+        do_it(mut s, .Play)
+        let _ = watch(mut s, 2)
+        assert s.planner.year > year && s.planner.year < year + 3.0
+        do_it(mut s, .Year { year: 200.0 })
+        assert !s.planner.playing && bases(s) == 159
+        // A message that was still on its way changes nothing.
+        do_it(mut s, .Pass)
+        assert s.planner.year == 200.0
+    }
+}
+
+test "with Reduce Motion nothing plays, and only the slider works" {
+    provide { std.sys.Host } {
+        let s = journey()
+        do_it(mut s, .Expansion { on: true })
+        let _ = work(mut s)
+        assert !s.planner.playing && bases(s) == 10000 && control(seen(s, s.window), "Play").is_none()
+        do_it(mut s, .Play)
+        assert !s.planner.playing
+        do_it(mut s, .Year { year: 100.0 })
+        assert bases(s) == 40
+    }
+}
+
+test "the settings change the expansion, and the chosen year survives a hop that leads nowhere" {
+    provide { std.sys.Host } {
+        let s = journey()
+        do_it(mut s, .Expansion { on: true })
+        do_it(mut s, .Year { year: 200.0 })
+        for (ships, many) in [(21.0f32, 159u64), (5.0, 138), (2.0, 87), (1.0, 39), (40.0, 159)] {
+            do_it(mut s, .Ships { number: ships })
+            let _ = work(mut s)
+            assert bases(s) == many
+        }
+        do_it(mut s, .Hop { ly: 4.0 })
+        let _ = work(mut s)
+        assert bases(s) == 1 && starmap_navigator.planner.now(s) == 1.0
+        do_it(mut s, .Hop { ly: 10.0 })
+        let _ = work(mut s)
+        assert bases(s) == 159
+        do_it(mut s, .Building { years: 0.0 })
+        let _ = work(mut s)
+        assert bases(s) > 159
+        do_it(mut s, .Speed { step: 0.0 })
+        let _ = work(mut s)
+        assert bases(s) < 159
+    }
+}
+
+test "a slow search is split up, and a change on the way isn't lost" {
+    provide { std.sys.Host } {
+        let s = journey()
+        do_it(mut s, .Expansion { on: true })
+        let _ = work(mut s)
+        do_it(mut s, .Hop { ly: 30.0 })
+        // The old result is there until the new one is ready.
+        assert s.planner.work.is_some() && bases(s) == 10000
+        do_it(mut s, .Hop { ly: 6.5 })
+        do_it(mut s, .Hop { ly: 6.0 })
+        assert s.planner.again
+        assert work(mut s) > 2
+        let .Some(r) = s.planner.spread else { assert false; return }
+        assert !s.planner.again && r.order.len() == 7 && r.enough.is_some()
+        // Closed in the middle of the work, it stops.
+        do_it(mut s, .Hop { ly: 30.0 })
+        do_it(mut s, .Expansion { on: false })
+        assert s.planner.work.is_none()
+        do_it(mut s, .Grow)
+        assert s.planner.work.is_none()
+    }
+}
+
+test "the planner takes the place of the route and of the reach, and gives them back" {
+    provide { std.sys.Host } {
+        let s = journey()
+        let way = s.way.clone()
+        assert way.len() > 3
+        for id in starmap_navigator.theme.all() {
+            set_theme(mut s, id)
+            do_it(mut s, .Reach { on: true })
+            assert use_it(mut s, "Expansion") == ""
+            let _ = work(mut s)
+            assert s.planner.open && s.travel.reach.is_none() && s.way.is_empty() && s.travel.stops == way
+            assert control(seen(s, s.window), "Fewest hops").is_none() && control(seen(s, s.window), "Building time").is_some()
+            // Another hop changes both, but the route stays off the map.
+            do_it(mut s, .Hop { ly: 12.0 })
+            let _ = work(mut s)
+            assert s.way.is_empty()
+            do_it(mut s, .Hop { ly: 10.0 })
+            let _ = work(mut s)
+            assert use_it(mut s, "Back to the route") == ""
+            assert !s.planner.open && s.way == way
+            // The reach closes the planner, and so does a new route.
+            do_it(mut s, .Expansion { on: true })
+            assert use_it(mut s, "Reach") == ""
+            assert !s.planner.open && s.travel.reach.is_some() && s.way == way
+            stroke(mut s, ui.KeyIn.Char { ch: 'e' }, ui.Mods {})
+            assert s.planner.open && s.travel.reach.is_none()
+            assert use_it(mut s, "Goal") == ""
+            assert !s.planner.open && s.way == way
+        }
+    }
+}
+
+test "the start: the centre at first, then the star that was chosen" {
+    provide { std.sys.Host } {
+        let s = journey()
+        let tau = starmap_navigator.catalog.index_of(s.catalog.stars, "Tau Ceti") ?? 0
+        do_it(mut s, .Centre { star: tau })
+        do_it(mut s, .Expansion { on: true })
+        assert s.planner.start == .Some(tau)
+        assert use_it(mut s, "Start at the selected star") == ""
+        let _ = work(mut s)
+        let .Some(r) = s.planner.spread else { assert false; return }
+        assert r.start == s.selected && r.order[0] == s.selected
+        assert use_it(mut s, "Start at the centre of the map") == ""
+        // The button beside the facts is about the planner too, and the route keeps its own start.
+        assert use_it(mut s, "Start here") == ""
+        assert s.planner.start == .Some(s.selected) && s.travel.from == s.sun
+        do_it(mut s, .Expansion { on: false })
+        do_it(mut s, .Expansion { on: true })
+        assert s.planner.start == .Some(s.selected)
+    }
+}
+
+test "the way of the ships to a star" {
+    provide { std.sys.Host } {
+        let s = journey()
+        do_it(mut s, .Expansion { on: true })
+        let _ = work(mut s)
+        let .Some(r) = s.planner.spread else { assert false; return }
+        let way = starmap_navigator.planner.chain(r, s.selected)
+        assert way.len() == 7 && way[0] == s.selected && way[6] == s.sun && r.hops[s.selected] == 6u32
+        let (star, left, year) = (s.selected, r.left[s.selected], r.year[s.selected])
+        // Before it leaves, it isn't on its way. Then it comes closer, and at the end it is there.
+        assert flown(mut s, star, left - 1.0).is_none() && flown(mut s, star, year + 0.01).is_none()
+        assert std.f32.abs((flown(mut s, star, (left + year) * 0.5) ?? 0.0) - 0.5) < 0.001
+        do_it(mut s, .Year { year: year.to_f32() + 0.01 })
+        assert starmap_navigator.planner.age(starmap_navigator.planner.now(s), starmap_navigator.planner.last(s), year) < 0.01
+    }
+}
+
+/// How far the ship to a star has come in a year.
+priv fn flown(mut s: App, star: u64, year: f64) -> Option<f32> {
+    do_it(mut s, .Year { year: year.to_f32() })
+    let .Some(r) = s.planner.spread else { return .None }
+    starmap_navigator.planner.on_the_way(s, r, star)
+}
+
+test "every control of the planner has a name and can be reached with Tab, in all themes" {
+    provide { std.sys.Host } {
+        for id in starmap_navigator.theme.all() {
+            for size in [ui.Size { w: 1100.0, h: 720.0 }, ui.Size { w: 1440.0, h: 900.0 }] {
+                let s = journey()
+                set_theme(mut s, id)
+                s.window = size
+                do_it(mut s, .Centre { star: starmap_navigator.catalog.index_of(s.catalog.stars, "Tau Ceti") ?? 0 })
+                do_it(mut s, .Pick { star: starmap_navigator.catalog.index_of(s.catalog.stars, "TRAPPIST-1") ?? 0 })
+                do_it(mut s, .Expansion { on: true })
+                let _ = work(mut s)
+                assert check_controls(mut s, size) == ""
+                // With a play button, but not playing, because then each frame is another one.
+                s.still = false
+                do_it(mut s, .Centre { star: s.sun })
+                do_it(mut s, .Year { year: 300.0 })
+                assert check_controls(mut s, size) == ""
+                for name in ["Play", "Year 300: ", "Ships per launch, enough for all", "Building time, 20 years", "Longest hop, 10 ly", "Ship speed", "Engine", "Set the longest hop to 12 light years", "Radius in light years", "Start at the centre of the map", "Start at the selected star", "Back to the route"] {
+                    if control(seen(s, size), name).is_none() { assert "${starmap_navigator.theme.name(id)} ${size.w} has no $name" == "" }
+                }
+                do_it(mut s, .Engine)
+                assert check_controls(mut s, size) == ""
+                do_it(mut s, .Fold)
+                assert check_controls(mut s, size) == ""
+            }
+        }
+    }
+}
+
+test "the year can be set in every theme with the arrow keys" {
+    provide { std.sys.Host } {
+        let s = journey()
+        do_it(mut s, .Expansion { on: true })
+        let _ = work(mut s)
+        for id in starmap_navigator.theme.all() {
+            set_theme(mut s, id)
+            do_it(mut s, .Year { year: 300.0 })
+            let w = seen(s, s.window)
+            let sh = ui.FakeShell {}
+            w.input_with(mut s, .Focus { id: control(w, "Year 300") ?? ui.Id.none() }, draw, hand_on)
+            w.input_with(mut s, .Key { key: .Right }, draw, hand_on)
+            assert s.planner.year == 301.0
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+            w.input_with(mut s, .Key { key: .PageDown }, draw, hand_on)
+            assert s.planner.year == 248.0
+            w.input_with(mut s, .Key { key: .End }, draw, hand_on)
+            assert s.planner.year == 1068.0
+        }
+    }
+}
+
+test "the ring of Dial is for the years while the expansion is open, and the radius has a slider" {
+    provide { std.sys.Host } {
+        let s = journey()
+        set_theme(mut s, .Dial)
+        do_it(mut s, .Expansion { on: true })
+        let _ = work(mut s)
+        let w = seen(s, s.window)
+        let sh = ui.FakeShell {}
+        // The middle of the ring is the middle of the years.
+        let (x, y) = on_the_ring(s, 52.5)
+        w.input_with(mut s, .Down { x, y }, draw, hand_on)
+        assert s.turning && s.planner.year == 534.0 && s.radius == 25.0
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        // On to the end and through the gap: it stays at the end.
+        for ly in [70.0f32, 90.0, 104.0, 108.0] {
+            let (mx, my) = on_the_ring(s, ly)
+            w.input_with(mut s, .Move { x: mx, y: my }, draw, hand_on)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        }
+        assert s.planner.year == 1068.0
+        let (bx, by) = on_the_ring(s, 12.0)
+        w.input_with(mut s, .Move { x: bx, y: by }, draw, hand_on)
+        assert s.planner.year == 1068.0
+        w.input_with(mut s, .Up { x: bx, y: by }, draw, hand_on)
+        assert !s.turning && s.radius == 25.0
+        let v = seen(s, s.window)
+        v.input_with(mut s, .Focus { id: control(v, "Radius in light years") ?? ui.Id.none() }, draw, hand_on)
+        v.input_with(mut s, .Wheel { x: s.window.w * 0.5, y: 350.0, dy: 400.0 }, draw, hand_on)
+        assert s.radius > 25.0 && s.planner.year == 1068.0
+        // Closed, the ring is for the radius again.
+        do_it(mut s, .Expansion { on: false })
+        let u = seen(s, s.window)
+        let (rx, ry) = on_the_ring(s, 70.0)
+        u.input_with(mut s, .Down { x: rx, y: ry }, draw, hand_on)
+        assert s.radius == 70.0
+    }
+}

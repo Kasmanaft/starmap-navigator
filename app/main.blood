@@ -1,0 +1,1182 @@
+/// The app: its state, what each message does to it, and the window.
+namespace starmap_navigator
+
+pub const LEAST_RADIUS: f32 = 5.0
+pub const MOST_RADIUS: f32 = 100.0
+/// The data ends this many light years from the Sun.
+const DATA_ENDS: f32 = 100.0
+/// How long the map glides to a new centre, in nanoseconds.
+const GLIDE_NS: u64 = 500000000
+
+pub enum Msg {
+    Down { x: f32, y: f32, clicks: u32, room: ui.Size }
+    Move { x: f32, y: f32, room: ui.Size }
+    Up { x: f32, y: f32, room: ui.Size }
+    /// The system took the pointer away.
+    Release
+    Zoom { dy: f32, room: ui.Size }
+    Radius { ly: f32 }
+    Centre { star: u64 }
+    Pick { star: u64 }
+    CloseChoices
+    /// The next step of a glide.
+    Tick
+    /// Switches one type of star on or off.
+    Flip { group: u64 }
+    /// Shows only this type.
+    Only { group: u64 }
+    AllTypes
+    WithPlanets
+    WithMildPlanets
+    /// Each type has its own shape, or all are dots.
+    Shapes
+    OpenSearch
+    Search { text: str }
+    CloseSearch
+    /// To another row of the search results.
+    NextResult
+    LastResult
+    /// Goes to this row of the results.
+    Take { row: u64 }
+    Show { tab: Tab }
+    /// The list of neighbours follows the filters, or not.
+    NearFiltered
+    AllNames
+    /// Marks one fact, so it can be copied.
+    Choose { fact: u64 }
+    CopyFact
+    CopyAll
+    RouteHere { star: u64 }
+    StartHere { star: u64 }
+    /// From and to change places.
+    TurnBack
+    NoRoute
+    Hop { ly: f32 }
+    /// Switches one kind of stop on or off.
+    Stop { kind: u64 }
+    Goal { goal: starmap_navigator.route.Goal }
+    /// A step of the speed slider.
+    Speed { step: f32 }
+    TypeSpeed { text: str }
+    /// The speed field is done.
+    Typed
+    Push { step: f32 }
+    Pause { years: f32 }
+    Engine
+    /// Colours the stars by hops from the selected one, or by type again.
+    Reach { on: bool }
+    /// The planner takes the place of the route, or goes away again.
+    Expansion { on: bool }
+    /// Lets the expansion begin at this star.
+    SpreadFrom { star: u64 }
+    Building { years: f32 }
+    /// Ships per launch. More than the most means enough for all.
+    Ships { number: f32 }
+    Year { year: f32 }
+    Play
+    /// The next slice of the work on the expansion, and the next moment while it plays.
+    Grow
+    Pass
+    /// A double click on the empty part of the title bar.
+    TitleBar
+    /// Hides stars that need more hops.
+    UpTo { hops: f32 }
+    /// Moves a long strip by some stops, up to `most`. Adds up, because several can come before the next frame.
+    Strip { by: f32, most: f32 }
+    Theme { id: starmap_navigator.theme.Id }
+    Settings { open: bool }
+    /// Where the data comes from.
+    About
+    OpenWeb { address: str }
+    /// Opens or closes the list of stars.
+    Stars
+    /// By another column, or the same one the other way round.
+    SortBy { by: starmap_navigator.stars.By }
+    /// `tall` is always the room that the rows of the list have.
+    ListScroll { by: f32, tall: f32 }
+    ListTo { at: f32 }
+    /// Selects this row with the keyboard.
+    ListStep { row: u64, tall: f32 }
+    /// In a narrow window, the side with the selected star goes away or comes back.
+    Fold
+    /// Turns the map with the arrow keys.
+    Turn { yaw: f32, pitch: f32 }
+    TypeRadius { text: str }
+    /// The number field of the radius is done.
+    RadiusTyped
+    Resized { w: f32, h: f32 }
+    /// The keyboard goes to the next control, or to the one before.
+    Tab { back: bool }
+    /// Something in the menus of macOS was chosen.
+    Menu
+    /// Another page of the notes.
+    Page { page: starmap_navigator.notes.Page }
+    /// Goes to the note of this star. The scratchpad has none.
+    OpenNote { star: str }
+    /// Opens the note of the selected star, or the one that is open, with the keyboard in it.
+    WriteNote
+    /// A button above the note.
+    Format { what: u32 }
+    /// The field for a web address opens or closes.
+    Linking { open: bool }
+    TypeLink { text: str }
+    /// The selected words become a link, or no longer are one when the field is empty.
+    SetLink
+    /// Something in the editor changed. It tells the window through a pipe.
+    Written
+    SaveNotes
+    /// The menu of saved views.
+    Shelf { open: bool }
+    SaveView
+    OpenView { view: u64 }
+    /// Lets the person type a name for this view.
+    NameView { view: u64 }
+    TypeName { text: str }
+    Named { keep: bool }
+    ReplaceView { view: u64 }
+    DeleteView { view: u64 }
+    UndoViews
+}
+
+/// What the panel of the selected star shows.
+@derive(Copy, Eq, Show)
+pub enum Tab { Facts, Neighbours, Notes }
+
+@derive(Copy)
+pub struct Drag { pub x: f32, pub y: f32, pub moved: f32 }
+
+@derive(Copy)
+pub struct Glide { pub from: math.Vec3, pub start_ns: u64 }
+
+/// A star and its distance from the centre.
+@derive(Copy)
+pub struct Far { pub star: u64, pub ly: f32 }
+
+/// What drawing needs of a star, close together in memory: the full records are too big to read 10,000 times a frame.
+@derive(Copy)
+pub struct Mark { pub at: math.Vec3, pub ink: ui.Color, pub size: f32, pub group: u64, pub planets: bool, pub mild: bool }
+
+pub struct App {
+    pub catalog: starmap_navigator.catalog.Catalog
+    /// One for each star, in the same order.
+    pub marks: Vec<Mark>
+    pub theme: starmap_navigator.theme.Id = .Bridge
+    pub widths: starmap_navigator.labels.Widths
+    /// The same for every theme, in the order of the menu.
+    pub all_widths: Vec<starmap_navigator.labels.Widths> = []
+    pub sun: u64
+    pub centre: u64
+    pub selected: u64
+    /// Whole light years. What is shown and counted.
+    pub radius: f32 = 25.0
+    /// The same without rounding, so scrolling stays smooth.
+    pub zoom: f32 = 25.0
+    pub yaw: f32 = -1.9
+    pub pitch: f32 = 0.5
+    /// The point the map looks at. It is the centre, or on its way there.
+    pub looking_at: math.Vec3 = math.Vec3.ZERO
+    pub glide: Option<Glide> = .None
+    /// All stars, the nearest to the centre first. The first `inside` are inside the radius.
+    pub order: Vec<Far> = []
+    pub inside: u64 = 0
+    pub filter: starmap_navigator.filter.Filter = starmap_navigator.filter.Filter {}
+    /// How many of those inside the radius the filters let through.
+    pub shown: u64 = 0
+    /// How many each type has inside the radius, whether it is switched on or not.
+    pub in_group: Vec<u64> = []
+    pub shapes: bool = false
+    /// The same switch for every theme. `shapes` is the one of the theme that is on.
+    pub shapes_in: Vec<bool>
+    pub list: starmap_navigator.stars.List = starmap_navigator.stars.List {}
+    /// The place of each star when all are sorted by name.
+    pub ranks: Vec<u32>
+    pub settings: bool = false
+    /// The settings show the credits instead.
+    pub about: bool = false
+    /// A page for the browser.
+    pub to_open: str = ""
+    pub folded: bool = false
+    /// The size of the window.
+    pub window: ui.Size = ui.Size { w: 1280.0, h: 820.0 }
+    /// What was typed into the number field of the radius.
+    pub radius_typed: str = ""
+    /// The ring of Dial is being turned.
+    pub turning: bool = false
+    /// The settings changed and are not saved yet.
+    pub unsaved: bool = false
+    pub book: starmap_navigator.notes.Book = starmap_navigator.notes.Book {}
+    pub shelf: starmap_navigator.views.Shelf = starmap_navigator.views.Shelf {}
+    /// What time it is, in seconds since 1970, and how much the clock here is ahead of UTC.
+    pub wall: i64 = 0
+    pub zone: i64 = 0
+    pub index: starmap_navigator.search.Index
+    pub searching: bool = false
+    pub query: str = ""
+    pub answer: starmap_navigator.search.Answer = starmap_navigator.search.Answer { found: [], total: 0 }
+    /// The row of the results that Return takes.
+    pub row: u64 = 0
+    pub tab: Tab = .Facts
+    pub near_filtered: bool = false
+    /// Only while their list is open.
+    pub near: Vec<starmap_navigator.reach.Near> = []
+    pub all_names: bool = false
+    /// The fact that is marked.
+    pub chosen: Option<u64> = .None
+    /// Text on its way to the clipboard.
+    pub to_copy: str = ""
+    /// The title bar was double-clicked. The window, which belongs to macOS, still has to follow.
+    pub title_clicked: bool = false
+    pub travel: starmap_navigator.travel.Travel = starmap_navigator.travel.Travel {}
+    pub planner: starmap_navigator.planner.Planner = starmap_navigator.planner.Planner {}
+    /// The stops of the route on the map.
+    pub way: Vec<u64> = []
+    pub drag: Option<Drag> = .None
+    /// Stars to choose from, when a click could mean more than one.
+    pub choices: Vec<u64> = []
+    pub choices_x: f32 = 0.0
+    pub choices_y: f32 = 0.0
+    /// The names of the last frame, so they don't flicker.
+    pub names: Vec<starmap_navigator.labels.Label> = []
+    /// Tab was pressed, or Shift-Tab. What is on the screen decides where it goes, so that comes after the message.
+    pub tab_back: Option<bool> = .None
+    /// Where the keyboard is.
+    pub ring: Option<starmap_navigator.follow.Ring> = .None
+    /// The Mac's Reduce Motion setting.
+    pub still: bool = false
+    pub now_ns: u64 = 0
+}
+
+pub fn start(move catalog: starmap_navigator.catalog.Catalog) -> App {
+    let sun = starmap_navigator.catalog.index_of(catalog.stars, "Sun") ?? 0
+    let at = catalog.stars[sun].at
+    // Bigger stars are a little bigger on the map, so a red dwarf stays visible beside a giant.
+    let marks: Vec<Mark> = [Mark {
+        at: o.at, ink: o.ink, size: std.f32.pow(std.f32.min((o.radius.n ?? 0.1).to_f32(), 2.5), 0.55), group: starmap_navigator.filter.group_of(o.kind), planets: o.planets > 0, mild: o.mild_planets > 0
+    } for o in catalog.stars]
+    let index = starmap_navigator.search.index(catalog)
+    let names: Vec<str> = [o.name.clone() for o in catalog.stars]
+    let ranks = starmap_navigator.stars.ranks(names)
+    let shapes_in: Vec<bool> = [starmap_navigator.theme.of(id).shapes for id in starmap_navigator.theme.all()]
+    let s = App { catalog, marks, index, ranks, shapes_in, widths: starmap_navigator.labels.guess(), sun, centre: sun, selected: sun, looking_at: at, travel: starmap_navigator.travel.Travel { from: sun, ..starmap_navigator.travel.Travel {} } }
+    sort_from_centre(mut s)
+    s
+}
+
+pub fn distance(s: App, a: u64, b: u64) -> f32 { starmap_navigator.route.gap(s.marks[a].at, s.marks[b].at) }
+
+/// Inside this radius nothing is missing. Beyond it, part of the sphere is more than 100 light years from the Sun.
+pub fn complete_radius(s: App) -> f32 { DATA_ENDS - distance(s, s.sun, s.centre) }
+
+priv fn sort_from_centre(mut s: App) {
+    s.order.clear()
+    for i in 0..s.marks.len() { s.order.push(Far { star: i, ly: distance(s, s.centre, i) }) }
+    s.order.sort_by { (a: Far, b: Far) -> Ordering => if a.ly < b.ly { .Less } else if a.ly > b.ly { .Greater } else { a.star.cmp(b.star) } }
+    count(mut s)
+}
+
+/// Whether the filters and the reach slider let a star through.
+pub fn passes(s: App, star: u64) -> bool {
+    let m = s.marks[star]
+    s.filter.fits(m.group, m.planets, m.mild) && !starmap_navigator.travel.hides(s, star)
+}
+
+priv fn count(mut s: App) {
+    let r = s.radius
+    s.inside = std.slice.partition_point(s.order, { o => o.ly <= r })
+    s.shown = 0
+    s.in_group = Vec.filled(starmap_navigator.filter.GROUPS, 0)
+    for i in 0..s.inside {
+        let m = s.marks[s.order[i].star]
+        if !s.filter.wants(m.planets, m.mild) || starmap_navigator.travel.hides(s, s.order[i].star) { continue }
+        s.in_group[m.group] += 1
+        if s.filter.is_on(m.group) { s.shown += 1 }
+    }
+    starmap_navigator.stars.refill(mut s)
+}
+
+/// Has the selected star on the screen when the list is.
+priv fn reveal(mut s: App) {
+    if !starmap_navigator.stars.on_screen(s) { return }
+    let tall = starmap_navigator.theme.list_tall(s, s.window)
+    if starmap_navigator.stars.row_of(s.list, s.selected) is .Some(row) { starmap_navigator.stars.bring(mut s.list, row, tall) }
+}
+
+/// Another theme changes only how everything looks, and whether types have shapes.
+pub fn set_theme(mut s: App, id: starmap_navigator.theme.Id) {
+    if id == s.theme { return }
+    let n = starmap_navigator.theme.number(id)
+    s.theme = id
+    s.shapes = s.shapes_in[n]
+    if n < s.all_widths.len() { s.widths = s.all_widths[n].clone() }
+    s.unsaved = true
+    starmap_navigator.travel.show_way(mut s)
+    // These belong to places on the screen.
+    s.names.clear()
+    s.choices.clear()
+    s.drag = .None
+    s.turning = false
+    starmap_navigator.stars.refill(mut s)
+    reveal(mut s)
+}
+
+priv fn set_filter(mut s: App, f: starmap_navigator.filter.Filter) {
+    s.filter = f
+    s.choices.clear()
+    count(mut s)
+    look_around(mut s)
+}
+
+priv fn look_around(mut s: App) {
+    if s.tab == .Neighbours { s.near = starmap_navigator.reach.neighbours(s, s.selected, s.near_filtered) } else { s.near.clear() }
+}
+
+priv fn select(mut s: App, star: u64) {
+    s.choices.clear()
+    if star == s.selected { return }
+    s.selected = star
+    s.chosen = .None
+    s.all_names = false
+    look_around(mut s)
+    if s.travel.to.is_none() { starmap_navigator.travel.fly(mut s) }
+    spread(mut s)
+    reveal(mut s)
+}
+
+/// Counts the hops from the selected star, and then the stars, because the slider can hide some.
+priv fn spread(mut s: App) {
+    if s.travel.reach.is_none() { return }
+    starmap_navigator.travel.spread(mut s)
+    count(mut s)
+}
+
+/// From or to is new. The same star can't be both, so they change places instead.
+priv fn set_ends(mut s: App, from: u64, to: Option<u64>) {
+    s.travel.from = from
+    s.travel.to = if to == .Some(from) { .None } else { to }
+    starmap_navigator.travel.plan(mut s, true)
+}
+
+/// Goes to a place at once, without gliding. The filters have to be there already.
+pub fn show_place(mut s: App, centre: u64, selected: u64, zoom: f32) {
+    s.choices.clear()
+    s.drag = .None
+    s.centre = centre
+    s.looking_at = s.marks[centre].at
+    s.glide = .None
+    s.zoom = std.f32.max(LEAST_RADIUS, std.f32.min(MOST_RADIUS, zoom))
+    s.radius = std.f32.round(s.zoom)
+    s.radius_typed = ""
+    sort_from_centre(mut s)
+    select(mut s, selected)
+}
+
+/// Turns the colours for hops on or off, and hides what needs more than `up_to` of them.
+pub fn show_reach(mut s: App, on: bool, up_to: Option<u64>) {
+    s.travel.up_to = .None
+    s.travel.reach = .None
+    if on {
+        s.travel.reach = .Some(starmap_navigator.reach.Reach { hops: [], fresh: [], reached: 0, allowed: 0 })
+        starmap_navigator.travel.spread(mut s)
+        s.travel.up_to = up_to
+    }
+    count(mut s)
+    look_around(mut s)
+    reveal(mut s)
+}
+
+/// As many results as the list has room for.
+pub const RESULTS: u64 = 9
+
+priv fn look_for(mut s: App, text: str) {
+    s.query = text.clone()
+    s.searching = true
+    s.row = 0
+    s.answer = starmap_navigator.search.find(s.index, s.catalog, s.order, text, RESULTS)
+    if starmap_navigator.search.fits(starmap_navigator.notes.plain(starmap_navigator.notes.text_of(s.book, "")), text) {
+        // The last row, so it never hides the best star.
+        if s.answer.found.len() == RESULTS { let _ = s.answer.found.pop() catch { NotFound { .. } => return } }
+        s.answer.found.push(starmap_navigator.search.Found { hit: .Pad, rank: .Words, by: "", noted: true })
+        s.answer.total += 1
+    }
+}
+
+priv fn close_search(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    if !s.searching && s.query.is_empty() { return }
+    s.searching = false
+    s.query = ""
+    s.answer = starmap_navigator.search.Answer { found: [], total: 0 }
+    // Out of the field, so the keys work for the map again.
+    cmds.focus(ui.Id.none())
+}
+
+priv fn take(mut s: App, row: u64, mut cmds: ui.Cmds<Msg>) {
+    if row >= s.answer.found.len() { return }
+    if s.answer.found[row].hit is .Pad {
+        close_search(mut s, mut cmds)
+        on(mut s, .OpenNote { star: "" }, mut cmds)
+        return
+    }
+    let .Star { star } = s.answer.found[row].hit else { return }
+    select(mut s, star)
+    // Just enough to have it on the map.
+    let ly = distance(s, s.centre, star)
+    if ly > s.radius { set_radius(mut s, std.f32.ceil(ly)) }
+    close_search(mut s, mut cmds)
+}
+
+/// Sets the radius without rounding the picture.
+priv fn set_radius(mut s: App, ly: f32) {
+    s.zoom = std.f32.max(LEAST_RADIUS, std.f32.min(MOST_RADIUS, ly))
+    s.radius = std.f32.round(s.zoom)
+    s.radius_typed = ""
+    s.choices.clear()
+    count(mut s)
+}
+
+priv fn set_centre(mut s: App, star: u64, mut cmds: ui.Cmds<Msg>) {
+    s.choices.clear()
+    if star == s.centre { return }
+    s.centre = star
+    sort_from_centre(mut s)
+    if s.still {
+        s.looking_at = s.marks[star].at
+        s.glide = .None
+        return
+    }
+    if s.glide.is_none() { cmds.send(.Tick) }
+    s.glide = .Some(Glide { from: s.looking_at, start_ns: s.now_ns })
+}
+
+/// Fast at first, slow at the end.
+priv fn step(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    let .Some(g) = s.glide else { return }
+    let goal = s.marks[s.centre].at
+    let passed = if s.now_ns > g.start_ns { s.now_ns - g.start_ns } else { 0 }
+    if passed >= GLIDE_NS {
+        s.looking_at = goal
+        s.glide = .None
+        return
+    }
+    let left = 1.0 - passed.to_f32() / GLIDE_NS.to_f32()
+    let k = 1.0 - left * left * left
+    s.looking_at = math.Vec3.new(g.from.x + (goal.x - g.from.x) * k, g.from.y + (goal.y - g.from.y) * k, g.from.z + (goal.z - g.from.z) * k)
+    cmds.after(std.time.millis(8), .Tick)
+}
+
+pub fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Down { x, y, clicks, room } => {
+            close_search(mut s, mut cmds)
+            if clicks == 2 {
+                let found = starmap_navigator.map.hit(s, x, y, room)
+                if found.len() > 0 {
+                    select(mut s, found[0])
+                    set_centre(mut s, found[0], mut cmds)
+                }
+                return
+            }
+            if s.theme == .Dial { if starmap_navigator.theme_dial.on_ring(s, x, y, room) is .Some(sets) {
+                s.turning = true
+                on(mut s, sets, mut cmds)
+            } }
+            s.drag = .Some(Drag { x, y, moved: 0.0 })
+        }
+        .Move { x, y, room } => if s.turning { on(mut s, starmap_navigator.theme_dial.dragged(s, x, y, room), mut cmds) } else if s.drag is .Some(d) {
+            let dx = x - d.x
+            let dy = y - d.y
+            let moved = d.moved + std.f32.abs(dx) + std.f32.abs(dy)
+            s.drag = .Some(Drag { x, y, moved })
+            if moved > 4.0 {
+                s.choices.clear()
+                s.yaw += dx * 0.006
+                s.pitch = std.f32.max(-starmap_navigator.sky.STEEPEST, std.f32.min(starmap_navigator.sky.STEEPEST, s.pitch + dy * 0.006))
+                s.names = starmap_navigator.map.names(s, room)
+            }
+        }
+        .Up { x, y, room } => {
+            if s.drag is .Some(d) {
+                if d.moved <= 4.0 && !s.turning {
+                    let found = starmap_navigator.map.hit(s, x, y, room)
+                    s.choices.clear()
+                    if found.len() == 1 { select(mut s, found[0]) }
+                    if found.len() > 1 {
+                        s.choices = move found
+                        s.choices_x = x
+                        s.choices_y = y
+                    }
+                }
+            }
+            s.drag = .None
+            s.turning = false
+        }
+        .Release => { s.drag = .None; s.turning = false }
+        .Zoom { dy, room } => {
+            set_radius(mut s, s.zoom * std.f32.exp(dy * 0.002))
+            s.names = starmap_navigator.map.names(s, room)
+        }
+        .Radius { ly } => set_radius(mut s, ly)
+        .Centre { star } => set_centre(mut s, star, mut cmds)
+        .Pick { star } => select(mut s, star)
+        .CloseChoices => s.choices.clear()
+        .Tick => step(mut s, mut cmds)
+        .Flip { group } => set_filter(mut s, s.filter.flip(group))
+        .Only { group } => set_filter(mut s, s.filter.only(group))
+        .AllTypes => set_filter(mut s, starmap_navigator.filter.Filter { off: 0u32, ..s.filter })
+        .WithPlanets => set_filter(mut s, starmap_navigator.filter.Filter { planets: !s.filter.planets, ..s.filter })
+        .WithMildPlanets => set_filter(mut s, starmap_navigator.filter.Filter { mild: !s.filter.mild, ..s.filter })
+        .Shapes => {
+            s.shapes = !s.shapes
+            s.shapes_in[starmap_navigator.theme.number(s.theme)] = s.shapes
+            s.unsaved = true
+        }
+        .OpenSearch => {
+            s.searching = true
+            cmds.focus(starmap_navigator.theme.search(s.theme))
+        }
+        .Search { text } => look_for(mut s, text)
+        .CloseSearch => close_search(mut s, mut cmds)
+        .NextResult => if s.row + 1 < s.answer.found.len() { s.row += 1 }
+        .LastResult => if s.row > 0 { s.row -= 1 }
+        .Take { row } => take(mut s, row, mut cmds)
+        .Show { tab } => {
+            s.tab = tab
+            s.book.linking = false
+            look_around(mut s)
+        }
+        .NearFiltered => {
+            s.near_filtered = !s.near_filtered
+            look_around(mut s)
+        }
+        .AllNames => s.all_names = !s.all_names
+        .Choose { fact } => s.chosen = if s.chosen == .Some(fact) { .None } else { .Some(fact) }
+        .CopyFact => if s.chosen is .Some(i) {
+            let facts = starmap_navigator.facts.all(s, s.selected)
+            if i < facts.len() { s.to_copy = if facts[i].value.is_empty() { facts[i].what.clone() } else { facts[i].value.clone() } }
+        }
+        .CopyAll => s.to_copy = starmap_navigator.facts.text(s, s.selected)
+        .RouteHere { star } => {
+            starmap_navigator.planner.open(mut s, false, mut cmds)
+            let from = if star == s.travel.from { s.travel.to ?? star } else { s.travel.from }
+            set_ends(mut s, from, .Some(star))
+        }
+        .StartHere { star } => if starmap_navigator.planner.is_on(s) { on(mut s, .SpreadFrom { star }, mut cmds) } else { set_ends(mut s, star, if s.travel.to == .Some(star) { .Some(s.travel.from) } else { s.travel.to }) }
+        .TurnBack => if s.travel.to is .Some(to) { set_ends(mut s, to, .Some(s.travel.from)) }
+        .NoRoute => set_ends(mut s, s.travel.from, .None)
+        .Hop { ly } => {
+            s.travel.hop = std.f32.max(starmap_navigator.travel.LEAST_HOP, std.f32.min(starmap_navigator.travel.MOST_HOP, ly))
+            starmap_navigator.travel.plan(mut s, false)
+            spread(mut s)
+            starmap_navigator.planner.again(mut s, mut cmds)
+        }
+        .Stop { kind } => {
+            s.travel.kinds = starmap_navigator.travel.switched(s.travel.kinds, kind)
+            starmap_navigator.travel.plan(mut s, true)
+            spread(mut s)
+            starmap_navigator.planner.again(mut s, mut cmds)
+        }
+        .Goal { goal } => {
+            s.travel.goal = goal
+            starmap_navigator.travel.plan(mut s, false)
+        }
+        .Speed { step } => {
+            let all = starmap_navigator.travel.speeds()
+            starmap_navigator.travel.set_drive(mut s, starmap_navigator.engine.Drive { speed: all[at_step(step, all.len())], ..s.travel.drive })
+            starmap_navigator.planner.again(mut s, mut cmds)
+        }
+        .TypeSpeed { text } => {
+            starmap_navigator.travel.type_speed(mut s, text)
+            if !s.travel.wrong && !text.is_empty() { starmap_navigator.planner.again(mut s, mut cmds) }
+        }
+        .Typed => {
+            let drive = s.travel.drive
+            starmap_navigator.travel.set_drive(mut s, drive)
+            cmds.focus(ui.Id.none())
+        }
+        .Push { step } => {
+            let all = starmap_navigator.travel.pushes()
+            starmap_navigator.travel.set_drive(mut s, starmap_navigator.engine.Drive { push: all[at_step(step, all.len())], ..s.travel.drive })
+            starmap_navigator.planner.again(mut s, mut cmds)
+        }
+        .Pause { years } => {
+            s.travel.pause = std.f32.round(std.f32.max(0.0, std.f32.min(starmap_navigator.travel.MOST_PAUSE, years)))
+            starmap_navigator.travel.fly(mut s)
+        }
+        .Engine => s.travel.engine_open = !s.travel.engine_open
+        .Reach { on } => if on != s.travel.reach.is_some() {
+            s.travel.up_to = .None
+            if on {
+                starmap_navigator.planner.open(mut s, false, mut cmds)
+                s.travel.reach = .Some(starmap_navigator.reach.Reach { hops: [], fresh: [], reached: 0, allowed: 0 })
+                spread(mut s)
+            } else {
+                s.travel.reach = .None
+                count(mut s)
+            }
+        }
+        .Expansion { on } => {
+            // Both would colour the stars.
+            if on && s.travel.reach.is_some() {
+                s.travel.reach = .None
+                s.travel.up_to = .None
+                count(mut s)
+            }
+            starmap_navigator.planner.open(mut s, on, mut cmds)
+        }
+        .SpreadFrom { star } => if s.planner.start != .Some(star) {
+            s.planner.start = .Some(star)
+            starmap_navigator.planner.again(mut s, mut cmds)
+        }
+        .Building { years } => {
+            s.planner.building = std.f32.round(std.f32.max(0.0, std.f32.min(starmap_navigator.planner.MOST_BUILDING, years)))
+            starmap_navigator.planner.again(mut s, mut cmds)
+        }
+        .Ships { number } => {
+            let n = std.f32.max(1.0, std.f32.round(number)).to_u64()
+            s.planner.ships = if n > starmap_navigator.planner.MOST_SHIPS { 0 } else { n }
+            starmap_navigator.planner.again(mut s, mut cmds)
+        }
+        .Year { year } => starmap_navigator.planner.set_year(mut s, year.to_f64())
+        .Play => starmap_navigator.planner.play(mut s, mut cmds)
+        .Grow => starmap_navigator.planner.work(mut s, mut cmds)
+        .Pass => starmap_navigator.planner.pass(mut s, mut cmds)
+        .TitleBar => s.title_clicked = true
+        .UpTo { hops } => if s.travel.reach is .Some(r) {
+            let n = std.f32.max(1.0, std.f32.round(hops)).to_u64()
+            s.travel.up_to = if n >= r.fresh.len() { .None } else { .Some(n) }
+            count(mut s)
+        }
+        .Strip { by, most } => s.travel.moved = std.f32.max(0.0, std.f32.min(most, std.f32.min(most, s.travel.moved) + by))
+        .Theme { id } => set_theme(mut s, id)
+        .Settings { open } => {
+            s.settings = open
+            s.about = false
+            // The keyboard doesn't stay with a control that is covered now. It would even show its frame on top.
+            cmds.focus(ui.Id.none())
+        }
+        .About => {
+            s.settings = true
+            s.about = true
+            cmds.focus(ui.Id.none())
+        }
+        .OpenWeb { address } => s.to_open = address
+        // In Chart the list is always there.
+        .Stars => if s.theme != .Chart {
+            s.list.open = !s.list.open
+            if s.list.open { cmds.focus(ui.Id.none()) }
+            starmap_navigator.stars.refill(mut s)
+            reveal(mut s)
+        }
+        .SortBy { by } => {
+            s.list.back = s.list.by == by && !s.list.back
+            s.list.by = by
+            s.list.at = 0.0
+            starmap_navigator.stars.refill(mut s)
+        }
+        .ListScroll { by, tall } => {
+            let most = starmap_navigator.stars.most(s.list.rows.len(), tall)
+            s.list.at = std.f32.max(0.0, std.f32.min(most, std.f32.min(most, s.list.at) + by))
+        }
+        .ListTo { at } => s.list.at = std.f32.max(0.0, at)
+        .ListStep { row, tall } => if row < s.list.rows.len() {
+            let star = s.list.rows[row]
+            select(mut s, star)
+            starmap_navigator.stars.show(mut s.list, row, tall)
+            cmds.focus(ui.Id.index(starmap_navigator.theme.rows(s.theme), row - (s.list.at / starmap_navigator.stars.ROW).to_u64()))
+        }
+        .Fold => s.folded = !s.folded
+        .Turn { yaw, pitch } => {
+            s.choices.clear()
+            s.yaw += yaw
+            s.pitch = std.f32.max(-starmap_navigator.sky.STEEPEST, std.f32.min(starmap_navigator.sky.STEEPEST, s.pitch + pitch))
+        }
+        .TypeRadius { text } => {
+            let digits = ""
+            for i in 0..text.len() { if text.byte(i) >= 48u8 && text.byte(i) <= 57u8 && digits.len() < 3 { digits.push(text[i..i + 1]) } }
+            let ly = std.num.parse_f32(digits) catch { std.Malformed { .. } => 0.0 }
+            // While only a part is typed, the map waits: 1 may become 15.
+            if ly >= LEAST_RADIUS && ly <= MOST_RADIUS { set_radius(mut s, ly) }
+            s.radius_typed = digits
+        }
+        .RadiusTyped => {
+            s.radius_typed = ""
+            cmds.focus(ui.Id.none())
+        }
+        .Resized { w, h } => s.window = ui.Size { w, h }
+        .Tab { back } => s.tab_back = .Some(back)
+        // What was chosen comes as a message of its own. The other two are about things outside of the window, so `main` does them.
+        .Menu => {}
+        .Written => {}
+        .SaveNotes => {}
+        .Page { page } => {
+            s.book.page = page
+            s.book.linking = false
+            // One who goes to a note wants to write, and the letters would be keys for the map otherwise.
+            if page != .All { s.book.orders.push(.Write) }
+        }
+        .OpenNote { star } => {
+            if starmap_navigator.notes.show(mut s, star) is .Some(place) { select(mut s, place) }
+            s.tab = .Notes
+            look_around(mut s)
+            uncover_note(mut s)
+        }
+        .WriteNote => {
+            if s.tab != .Notes {
+                s.tab = .Notes
+                s.book.page = .Star
+                look_around(mut s)
+            }
+            if s.book.page == .All { s.book.page = .Star }
+            uncover_note(mut s)
+        }
+        .Format { what } => {
+            s.book.orders.push(.Do { what })
+            s.book.orders.push(.Write)
+        }
+        .Linking { open } => {
+            s.book.linking = open
+            if open { cmds.focus(starmap_navigator.theme.address(s.theme)) } else { s.book.orders.push(.Write) }
+        }
+        .TypeLink { text } => s.book.address = text
+        .SetLink => {
+            s.book.linking = false
+            s.book.orders.push(.Link { address: s.book.address.clone() })
+            s.book.orders.push(.Write)
+        }
+        .Shelf { open } => {
+            starmap_navigator.views.rename(mut s.shelf)
+            s.shelf.open = open
+            s.shelf.missing = ""
+            s.shelf.before = .None
+            cmds.focus(ui.Id.none())
+        }
+        .SaveView => {
+            close_search(mut s, mut cmds)
+            starmap_navigator.views.rename(mut s.shelf)
+            starmap_navigator.views.save(mut s)
+            cmds.focus(starmap_navigator.theme.view_name(s.theme, 0))
+        }
+        .OpenView { view } => if view < s.shelf.all.len() {
+            starmap_navigator.views.rename(mut s.shelf)
+            let one = s.shelf.all[view].clone()
+            close_search(mut s, mut cmds)
+            s.shelf.missing = starmap_navigator.views.open(mut s, one, mut cmds)
+            s.shelf.before = .None
+            // The menu stays when there is something to say.
+            s.shelf.open = !s.shelf.missing.is_empty()
+            cmds.focus(ui.Id.none())
+        }
+        .NameView { view } => if view < s.shelf.all.len() {
+            starmap_navigator.views.rename(mut s.shelf)
+            s.shelf.naming = .Some(view)
+            s.shelf.typed = s.shelf.all[view].name.clone()
+            cmds.focus(starmap_navigator.theme.view_name(s.theme, view))
+        }
+        .TypeName { text } => s.shelf.typed = text
+        .Named { keep } => {
+            if keep { starmap_navigator.views.rename(mut s.shelf) } else { s.shelf.naming = .None }
+            cmds.focus(ui.Id.none())
+        }
+        .ReplaceView { view } => {
+            starmap_navigator.views.rename(mut s.shelf)
+            starmap_navigator.views.replace(mut s, view)
+        }
+        .DeleteView { view } => starmap_navigator.views.delete(mut s.shelf, view)
+        .UndoViews => starmap_navigator.views.undo(mut s.shelf)
+    }
+}
+
+/// Has the note on the screen, with the keyboard in it.
+priv fn uncover_note(mut s: App) {
+    s.folded = false
+    if !starmap_navigator.theme.note_beside_engine(s) { s.travel.engine_open = false }
+    s.book.orders.push(.Write)
+}
+
+priv fn at_step(step: f32, many: u64) -> u64 { std.num.min(std.f32.max(0.0, std.f32.round(step)).to_u64(), many - 1) }
+
+pub fn draw(s: App, mut v: ui.View<Msg>) {
+    starmap_navigator.theme.window(s, mut v)
+    // On many keyboards, the brackets need the Option key.
+    for i in 0..2u64 {
+        let mods = ui.Mods { opt: i == 1 }
+        v.key(ui.KeyIn.Char { ch: '[' }, mods, .Radius { ly: s.radius - 1.0 })
+        v.key(ui.KeyIn.Char { ch: ']' }, mods, .Radius { ly: s.radius + 1.0 })
+    }
+    v.key(ui.KeyIn.Char { ch: 'f' }, ui.Mods { cmd: true }, .OpenSearch)
+    v.key(ui.KeyIn.Char { ch: 'l' }, ui.Mods {}, .Stars)
+    v.key(ui.KeyIn.Char { ch: 'e' }, ui.Mods {}, .Expansion { on: !s.planner.open })
+    if v.width() < starmap_navigator.theme.NARROW { v.key(ui.KeyIn.Char { ch: 'i' }, ui.Mods {}, .Fold) }
+    v.key(ui.KeyIn.Char { ch: ',' }, ui.Mods { cmd: true }, .Settings { open: true })
+    keys_everywhere(mut v)
+    v.key(.Left, ui.Mods {}, .Turn { yaw: -TURN_STEP, pitch: 0.0 })
+    v.key(.Right, ui.Mods {}, .Turn { yaw: TURN_STEP, pitch: 0.0 })
+    v.key(.Up, ui.Mods {}, .Turn { yaw: 0.0, pitch: -TURN_STEP })
+    v.key(.Down, ui.Mods {}, .Turn { yaw: 0.0, pitch: TURN_STEP })
+    if s.chosen.is_some() { v.key(ui.KeyIn.Char { ch: 'c' }, ui.Mods { cmd: true }, .CopyFact) }
+    v.key(ui.KeyIn.Char { ch: 'n' }, ui.Mods {}, .WriteNote)
+    v.key(ui.KeyIn.Char { ch: 'v' }, ui.Mods {}, .Shelf { open: !s.shelf.open })
+    v.key(ui.KeyIn.Char { ch: 's' }, ui.Mods { cmd: true }, .SaveView)
+    if s.choices.len() > 0 { v.key(.Escape, ui.Mods {}, .CloseChoices) }
+    else if s.shelf.open { v.key(.Escape, ui.Mods {}, .Shelf { open: false }) }
+    else if s.list.open && s.theme != .Chart { v.key(.Escape, ui.Mods {}, .Stars) }
+    else if s.travel.engine_open { v.key(.Escape, ui.Mods {}, .Engine) }
+}
+
+/// These also work while a sheet covers the window.
+pub fn keys_everywhere(mut v: ui.View<Msg>) {
+    v.key(.Tab, ui.Mods {}, .Tab { back: false })
+    v.key(.Tab, ui.Mods { shift: true }, .Tab { back: true })
+    v.key(ui.KeyIn.Char { ch: '1' }, ui.Mods { cmd: true }, .Theme { id: .Bridge })
+    v.key(ui.KeyIn.Char { ch: '2' }, ui.Mods { cmd: true }, .Theme { id: .Dial })
+    v.key(ui.KeyIn.Char { ch: '3' }, ui.Mods { cmd: true }, .Theme { id: .Chart })
+    v.key(ui.KeyIn.Char { ch: '4' }, ui.Mods { cmd: true }, .Theme { id: .Dark })
+    v.key(ui.KeyIn.Char { ch: '5' }, ui.Mods { cmd: true }, .Theme { id: .Green })
+    v.key(ui.KeyIn.Char { ch: '6' }, ui.Mods { cmd: true }, .Theme { id: .Blood })
+}
+
+/// How far one press of an arrow key turns the map.
+const TURN_STEP: f32 = 0.09
+
+/// Measures the letters of a theme's fonts, so names can be placed without the window.
+pub fn measure(text: ui.engine.HostText, id: starmap_navigator.theme.Id) -> starmap_navigator.labels.Widths needs { ui.WindowHost } {
+    let face = starmap_navigator.theme.of(id).face
+    starmap_navigator.labels.Widths { plain: letters(text, face.plain), medium: letters(text, starmap_navigator.theme.faces(id).medium), strong: letters(text, face.strong), mono: letters(text, face.mono), title: letters(text, face.title) }
+}
+
+priv fn letters(text: ui.engine.HostText, face: u8) -> Vec<f32> needs { ui.WindowHost } {
+    let size: f32 = 64.0
+    let font = ui.Font.sized(size, face)
+    let scale = starmap_navigator.theme.scale(face)
+    let out: Vec<f32> = []
+    for b in 0..128u64 {
+        // Between two others, so a space counts too.
+        let trio: Vec<u8> = [110u8, if b < 32 { 32u8 } else { b.to_u8() }, 110u8]
+        let pair: Vec<u8> = [110u8, 110u8]
+        out.push((text.line(font, trio, 0u32, 3u32).w - text.line(font, pair, 0u32, 2u32).w) / size * scale)
+    }
+    out
+}
+
+extern service Mac {
+    fn reduce_motion() -> u32 = "nav_reduce_motion"
+    fn copy(text: [u8]) = "nav_copy"
+    fn open_web(address: [u8]) = "nav_open_web"
+    fn resources(mut into: [u8]) -> u64 = "nav_resources"
+    fn title_bar() = "nav_title_bar"
+    fn menu() -> i32 = "nav_menu"
+    fn chosen() -> u32 = "nav_chosen"
+    fn show_theme(number: u32) = "nav_show_theme"
+    fn note_open(window: u64) -> i32 = "nav_note_open"
+    fn note_place(x: f32, y: f32, w: f32, h: f32, visible: u32) = "nav_note_place"
+    fn note_look(files: [u8], inks: [u32], size: f32, dark: u32) = "nav_note_look"
+    fn note_show(text: [u8], hint: [u8]) = "nav_note_show"
+    fn note_changed() -> u32 = "nav_note_changed"
+    fn note_read(mut into: [u8]) -> u64 = "nav_note_read"
+    fn note_perform(what: u32) = "nav_note_perform"
+    fn note_link(address: [u8]) = "nav_note_link"
+    fn note_address(mut into: [u8]) -> u64 = "nav_note_address"
+    fn note_state() -> u32 = "nav_note_state"
+    fn note_left() -> u32 = "nav_note_left"
+    fn note_focus(on: u32) = "nav_note_focus"
+    fn note_heard(pipe: i32) = "nav_note_heard"
+}
+
+/// The place in the window that the editor gets.
+pub const EDITOR: u32 = 1u32
+
+/// Puts what was typed into the book. Call it before anything that could show another note.
+priv fn hear(mut s: App) needs { Mac, std.sys.Clock } {
+    if Mac.note_changed() == 0u32 { return }
+    let into: Vec<u8> = Vec.filled(65536, 0u8)
+    let n = Mac.note_read(mut into)
+    if n > into.len() {
+        into = Vec.filled(n, 0u8)
+        n = Mac.note_read(mut into)
+    }
+    s.wall = std.time.wall_ns() / 1000000000
+    if s.book.open is .Some(star) {
+        let whose = star.clone()
+        starmap_navigator.notes.put(mut s, whose, std.text.from_utf8_lossy(into[0..n]))
+    }
+}
+
+/// What the editor says besides its text: the format at the cursor, and where the keyboard goes.
+priv fn ask_editor(mut s: App, mut cmds: ui.Cmds<Msg>) needs { Mac } {
+    let format = Mac.note_state()
+    if format != s.book.format && !s.book.linking {
+        s.book.address = ""
+        if format & starmap_navigator.notes.LINK != 0u32 {
+            let into: Vec<u8> = Vec.filled(4096, 0u8)
+            let n = std.num.min(Mac.note_address(mut into), 4096)
+            s.book.address = std.text.from_utf8_lossy(into[0..n])
+        }
+    }
+    // The keyboard is in the text now, so no field may look as if it were there.
+    if format & starmap_navigator.notes.KEYBOARD != 0u32 && s.book.format & starmap_navigator.notes.KEYBOARD == 0u32 { cmds.focus(ui.Id.none()) }
+    s.book.format = format
+    match Mac.note_left() {
+        // Tab goes on from the place of the note.
+        1u32 => { cmds.focus(starmap_navigator.theme.note(s.theme)); s.tab_back = .Some(false) }
+        2u32 => { cmds.focus(starmap_navigator.theme.note(s.theme)); s.tab_back = .Some(true) }
+        3u32 => cmds.focus(ui.Id.none())
+        4u32 => on(mut s, .Linking { open: true }, mut cmds)
+        _ => {}
+    }
+}
+
+/// Lets the editor do what the message asked for.
+priv fn tell_editor(mut s: App) needs { Mac } {
+    for i in 0..s.book.orders.len() {
+        match s.book.orders[i] {
+            .Do { what } => Mac.note_perform(what)
+            .Link { address } => Mac.note_link(std.bytes.of_str(address))
+            .Write => Mac.note_focus(1u32)
+        }
+    }
+    s.book.orders.clear()
+}
+
+priv fn packed(c: ui.Color) -> u32 { (ui.linear_to_srgb_u8(c.r).to_u32() << 16u32) | (ui.linear_to_srgb_u8(c.g).to_u32() << 8u32) | ui.linear_to_srgb_u8(c.b).to_u32() }
+
+/// Gives the editor the fonts and colours of the theme.
+priv fn dress_editor(id: starmap_navigator.theme.Id, folder: str) needs { Mac } {
+    let t = starmap_navigator.theme.paper(id)
+    let all = starmap_navigator.theme.fonts(id)
+    let files: Vec<str> = []
+    for face in [t.face.plain, t.face.strong, t.face.title] { for i in 0..all.len() { if all[i].face == face { files.push("$folder/fonts/${all[i].file}") } } }
+    let inks: Vec<u32> = [packed(t.text), packed(t.quiet), packed(t.accent), packed(t.on_accent), packed(t.base)]
+    Mac.note_look(std.bytes.of_str(std.text.join(files, "\n")), inks, 14.0 * starmap_navigator.theme.scale(t.face.plain), if t.dark && t.look != .Paper { 1u32 } else { 0u32 })
+}
+
+/// Everything about the keyboard that depends on what is on the screen. Call it after each frame. Says whether to draw again.
+pub fn keyboard(mut s: App, mut w: ui.Scene<Msg>) -> bool {
+    let changed = false
+    if s.tab_back is .Some(back) {
+        let id = starmap_navigator.follow.next(w, back)
+        changed = true
+        if !starmap_navigator.follow.enter(mut w, id, back) {
+            s.tab_back = .None
+            if !id.is_none() { w.input_with(mut s, .Focus { id }, draw, hand_on) }
+            // Into the text, not only to its frame.
+            if id == starmap_navigator.theme.note(s.theme) { s.book.orders.push(.Write) }
+        }
+    }
+    if starmap_navigator.follow.follow(mut w) { changed = true }
+    let ring = starmap_navigator.follow.ring(w)
+    if ring != s.ring {
+        s.ring = ring
+        changed = true
+    }
+    changed
+}
+
+/// `Scene` wants an update that hands the commands back.
+priv fn hand_on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    on(mut s, move msg, mut cmds)
+    move cmds
+}
+
+/// What a number from the menus of macOS stands for.
+pub fn from_menu(number: u32) -> Option<Msg> {
+    let all = starmap_navigator.theme.all()
+    if number >= 1u32 && number.to_u64() <= all.len() { return .Some(.Theme { id: all[number.to_u64() - 1] }) }
+    match number { 10u32 => .Some(.Settings { open: true }), 11u32 => .Some(.Stars), 12u32 => .Some(.OpenSearch), 13u32 => .Some(.WriteNote), 14u32 => .Some(.Shelf { open: true }), 15u32 => .Some(.SaveView), 16u32 => .Some(.About), _ => .None }
+}
+
+/// Saves the notes, and says it in the window when that doesn't work.
+priv fn keep_notes(mut s: App, mut mark: starmap_navigator.store.Shelfmark) needs { std.sys.Fs, std.sys.Stdio } {
+    if !s.book.unsaved { return }
+    if mark.folder.is_empty() { s.book.trouble = "There is no folder to save in"; return }
+    try {
+        starmap_navigator.store.save_notes(mut mark, mut s.book, s.wall, s.zone)?
+        s.book.unsaved = false
+        s.book.trouble = ""
+    } catch { std.sys.IoError { path, kind } => {
+        std.sys.Stdio.eprintln("Cannot save $path")
+        s.book.trouble = "Not saved: ${kind.message()}"
+    } }
+}
+
+/// Give the folder that holds `data` and `fonts`, or start it inside `app/`.
+/// Where the data and the fonts are: inside the finished app, or above this folder while building it.
+priv fn own_folder() -> str needs { Mac, std.sys.Fs } {
+    let into: Vec<u8> = Vec.filled(4096, 0u8)
+    let n = std.num.min(Mac.resources(mut into), 4096)
+    let inside = std.text.from_utf8_lossy(into[0..n])
+    if n > 0 && (std.sys.Fs.exists("$inside/data/stars.csv") ?? false) { inside } else { ".." }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, Mac } {
+        let args = std.os.args()
+        let folder = if args.len() > 0 { args[0].clone() } else { own_folder() }
+        let catalog = starmap_navigator.catalog.open("$folder/data") catch {
+            std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("Cannot read $path"); return 1 }
+            e => { std.sys.Stdio.eprintln(starmap_navigator.catalog.explain(e)); return 1 }
+        }
+        if catalog.stars.is_empty() { std.sys.Stdio.eprintln("There are no stars in $folder/data"); return 1 }
+        let s = start(move catalog)
+        // Without a home folder there is nowhere to save, and the app works all the same.
+        let home = std.sys.Env.var_non_empty("HOME") ?? ""
+        let store = if home.is_empty() { "" } else { "$home/Library/Application Support/Starmap Navigator" }
+        if !store.is_empty() {
+            let kept = starmap_navigator.store.open(store)
+            for i in 0..kept.shapes.len() { s.shapes_in[i] = kept.shapes[i] }
+            s.shapes = s.shapes_in[0]
+            set_theme(mut s, kept.theme)
+            s.unsaved = false
+        }
+        let shelfmark = starmap_navigator.store.Shelfmark { folder: store.clone() }
+        if !store.is_empty() {
+            let (found, all) = starmap_navigator.store.open_notes(store)
+            shelfmark = move found
+            starmap_navigator.notes.fill(mut s, move all)
+            s.shelf.all = starmap_navigator.store.open_views(store)
+        }
+        let r = ui.app.Runner.open<ui.app.Main, Msg>()
+        defer r.close()
+        let all = starmap_navigator.theme.all()
+        for k in 0..all.len() {
+            let fonts = starmap_navigator.theme.fonts(all[k])
+            for i in 0..fonts.len() {
+                let path = "$folder/fonts/${fonts[i].file}"
+                // Without this line, a missing font would silently look like the system's own.
+                if !(std.sys.Fs.exists(path) ?? false) { std.sys.Stdio.eprintln("Font missing: $path") }
+                r.font(fonts[i].face, path)
+            }
+        }
+        let menu: i32 = -1
+        let editor: i32 = -1
+        let dressed: Option<starmap_navigator.theme.Id> = .None
+        let measured = false
+        // Where the editor goes is only known one round after the frame.
+        let settle = false
+        let placed = false
+        let focused = ui.Id.none()
+        while r.next(
+            mut s,
+            { s, mut sh =>
+                sh.window_with(ui.app.MAIN, "Starmap Navigator", ui.app.WindowSpec {
+                    // The unified title bar puts the window's three buttons in line with the name of the app.
+                    kind: .Standard { initial_size: ui.Size { w: 1280.0, h: 820.0 }, min: .Some(ui.Size { w: 1100.0, h: 720.0 }), toolbar: .Unified {} }
+                    theme: if starmap_navigator.theme.of(s.theme).dark { .Dark } else { .Light }
+                })
+                sh.on_change { info => .Resized { w: info.w, h: info.h } }
+                if menu >= 0 { sh.fd(menu, .Menu) }
+                if editor >= 0 { sh.fd(editor, .Written) }
+            },
+            { _, s, mut v => draw(s, mut v) },
+            { mut s, move msg, mut cmds =>
+                s.now_ns = std.sys.Clock.now()
+                s.still = Mac.reduce_motion() == 1
+                s.wall = std.time.wall_ns() / 1000000000
+                s.zone = std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0
+                // First what was typed, because the message can lead to another note.
+                // Not after each letter: in a long note, reading all of it takes longer than a frame.
+                if msg is .Written { Mac.note_heard(editor) } else { hear(mut s) }
+                if msg is .SaveNotes {
+                    s.book.planned = false
+                    keep_notes(mut s, mut shelfmark)
+                }
+                if msg is .Menu {
+                    loop {
+                        let number = Mac.chosen()
+                        if number == 0u32 { break }
+                        // The settings would cover what it does.
+                        if number > 10u32 { s.settings = false }
+                        if from_menu(number) is .Some(m) { on(mut s, m, mut cmds) }
+                    }
+                } else { on(mut s, move msg, mut cmds) }
+                if !s.to_copy.is_empty() {
+                    Mac.copy(std.bytes.of_str(s.to_copy))
+                    s.to_copy = ""
+                }
+                if !s.to_open.is_empty() {
+                    Mac.open_web(std.bytes.of_str(s.to_open))
+                    s.to_open = ""
+                }
+                if s.title_clicked {
+                    Mac.title_bar()
+                    s.title_clicked = false
+                }
+                if s.unsaved {
+                    Mac.show_theme(starmap_navigator.theme.number(s.theme).to_u32() + 1u32)
+                    if !store.is_empty() { starmap_navigator.store.save(store, starmap_navigator.store.Kept { theme: s.theme, shapes: s.shapes_in.clone() }) }
+                    s.unsaved = false
+                }
+                ask_editor(mut s, mut cmds)
+                if (s.book.unsaved || Mac.note_changed() == 1u32) && !s.book.planned {
+                    s.book.planned = true
+                    // Soon, but not for each letter. After a failure, there is more time in between.
+                    cmds.after(std.time.millis(if s.book.trouble.is_empty() { 300 } else { 5000 }), .SaveNotes)
+                }
+                if s.shelf.unsaved && !store.is_empty() {
+                    s.shelf.unsaved = false
+                    s.shelf.trouble = ""
+                    starmap_navigator.store.save_views(store, s.shelf.all) catch { std.sys.IoError { kind, .. } => s.shelf.trouble = "Cannot save: ${kind.message()}" }
+                }
+            },
+        ) {
+            if measured {
+                if r.find_slot(ui.app.MAIN) is .Some(ix) {
+                    let leased = r.take_slot(ix)
+                    if move leased is .Some(slot) {
+                        let changed = keyboard(mut s, mut slot.session.scene)
+                        // A field or a button got the keyboard. macOS doesn't know, and would still write into the note.
+                        let now = slot.session.scene.focused()
+                        if now != focused && !now.is_none() && now != starmap_navigator.theme.note(s.theme) { Mac.note_focus(0u32) }
+                        focused = now
+                        if dressed != .Some(s.theme) {
+                            dressed = .Some(s.theme)
+                            dress_editor(s.theme, folder)
+                        }
+                        let wants = starmap_navigator.notes.wanted(s)
+                        settle = !settle && (wants.is_some() || placed)
+                        if wants.is_some() && wants != s.book.open {
+                            hear(mut s)
+                            let whose = wants ?? ""
+                            Mac.note_show(std.bytes.of_str(starmap_navigator.notes.text_of(s.book, whose)), std.bytes.of_str(starmap_navigator.notes.hint(s, whose)))
+                            s.book.open = .Some(whose)
+                        }
+                        placed = false
+                        if slot.session.scene.surface(EDITOR) is .Some(p) {
+                            placed = true
+                            Mac.note_place(p.rect.x, p.rect.y, p.rect.w, p.rect.h, if p.visible && !s.settings && !starmap_navigator.theme.over_note(s) { 1u32 } else { 0u32 })
+                            // Only now, because the message may have brought the editor or another note.
+                            tell_editor(mut s)
+                        } else {
+                            Mac.note_place(0.0, 0.0, 0.0, 0.0, 0u32)
+                            // It isn't coming, so it must not catch the keyboard later.
+                            if !settle { s.book.orders.clear() }
+                        }
+                        r.restore_slot(ix, move slot)
+                        // Without the wake-up, `next` would draw once and then wait for the next event.
+                        if changed { r.invalidate_all() }
+                        if changed || settle { r.wake_now() }
+                    }
+                }
+                continue
+            }
+            if r.find_slot(ui.app.MAIN) is .Some(ix) {
+                let leased = r.take_slot(ix)
+                if move leased is .Some(slot) {
+                    for k in 0..all.len() { s.all_widths.push(measure(slot.sh.host_text(), all[k])) }
+                    s.widths = s.all_widths[starmap_navigator.theme.number(s.theme)].clone()
+                    menu = Mac.menu()
+                    Mac.show_theme(starmap_navigator.theme.number(s.theme).to_u32() + 1u32)
+                    r.restore_slot(ix, move slot)
+                    measured = true
+                }
+                // Not before the slot is back: until then, the window has no handle.
+                if measured { editor = Mac.note_open(r.window_handle(ui.app.MAIN)) }
+                r.invalidate_all()
+            }
+        }
+        // The window is closed. What was typed in the last moment is still saved.
+        hear(mut s)
+        starmap_navigator.views.rename(mut s.shelf)
+        if s.book.unsaved { keep_notes(mut s, mut shelfmark) }
+        if s.shelf.unsaved && !store.is_empty() { starmap_navigator.store.save_views(store, s.shelf.all) catch { std.sys.IoError { path, .. } => std.sys.Stdio.eprintln("Cannot save $path") } }
+        0
+    }
+}

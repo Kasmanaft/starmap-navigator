@@ -1,0 +1,341 @@
+/// Notes and saved views: what they keep, their files, and how they are used in the window.
+namespace starmap_navigator
+
+/// A folder for one test.
+priv fn folder() -> str needs { std.sys.Env, std.os.Libc } fails { std.os.Errno } { std.os.temp_dir(std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp", "starmap-navigator-test")? }
+
+priv fn sweep(place: str) needs { std.sys.Fs, std.sys.Stdio } { std.sys.Fs.remove_tree(place) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("Cannot remove $place") } }
+
+priv fn three() -> App {
+    let s = starmap_navigator.samples.app([starmap_navigator.samples.star("Sun", 0.0, 0.0, 0.0), starmap_navigator.samples.star("Near", 6.0, 0.0, 0.0), starmap_navigator.samples.star("Far", 0.0, 60.0, 0.0)])
+    s.wall = 1000000
+    s
+}
+
+/// All notes in one line, the newest first.
+priv fn listed(b: starmap_navigator.notes.Book) -> str { std.text.join([ "${b.all[i].name}: ${b.all[i].text}" for i in starmap_navigator.notes.newest(b)], " | ") }
+
+test "a note belongs to its star, an empty one goes away, and the newest is the first" {
+    let s = three()
+    starmap_navigator.notes.put(mut s, "Near", "One")
+    s.wall += 5
+    starmap_navigator.notes.put(mut s, "", "Pad")
+    s.wall += 5
+    assert listed(s.book) == "Scratchpad: Pad | Near: One" && starmap_navigator.notes.has(s, 1) && !starmap_navigator.notes.has(s, 0)
+    starmap_navigator.notes.put(mut s, "Near", "Two")
+    assert listed(s.book) == "Near: Two | Scratchpad: Pad" && s.book.unsaved
+    // The same text again is no change.
+    s.wall += 5
+    starmap_navigator.notes.put(mut s, "Scratchpad", "")
+    starmap_navigator.notes.put(mut s, "", "Pad")
+    assert listed(s.book) == "Near: Two | Scratchpad: Pad"
+    starmap_navigator.notes.put(mut s, "Near", "")
+    assert listed(s.book) == "Scratchpad: Pad" && !starmap_navigator.notes.has(s, 1)
+}
+
+test "the words of a note, without the signs of Markdown" {
+    assert starmap_navigator.notes.plain("# Big *one*\n\n> said\n\n- [x] done\n    1. **first**\n\n<br>\n\nsee [the star](https://example.org/x) 2 \\* 3") == "Big one\nsaid\ndone\nfirst\nsee the star 2 * 3"
+    assert starmap_navigator.notes.first_line("<br>\n\n- [ ] Look") == "Look" && starmap_navigator.notes.first_line("") == ""
+    let long = std.text.join([ "wörd" for _ in 0..100u64], " ")
+    assert starmap_navigator.notes.first_line(long).len() < 95 && starmap_navigator.notes.first_line(long).ends_with("wörd…")
+}
+
+test "when a note was changed" {
+    let now: i64 = 1798500000
+    // 23:20 UTC on 28 December is already the next day here.
+    assert starmap_navigator.notes.when(now, now, 3600) == "00:20" && starmap_navigator.notes.when(now - 3600, now, 3600) == "yesterday"
+    assert starmap_navigator.notes.when(now - 86400 * 23, now, 3600) == "6 Dec 2026"
+}
+
+test "the search finds words in notes, and forgets the old ones" {
+    provide { std.sys.Host } {
+        let s = journey()
+        let id = s.catalog.stars[s.selected].id.clone()
+        assert starmap_navigator.search.find(s.index, s.catalog, s.order, "quokka", 9).total == 0
+        starmap_navigator.notes.put(mut s, id, "- a **Quokka** lives here")
+        do_it(mut s, .Search { text: "quok" })
+        assert s.answer.found.len() == 1 && s.answer.found[0].hit == .Star { star: s.selected } && s.answer.found[0].noted
+        // Its own name is still its own name.
+        do_it(mut s, .Search { text: s.catalog.stars[s.selected].name.clone() })
+        assert s.answer.found[0].hit == .Star { star: s.selected } && s.answer.found[0].rank == .ExactName && !s.answer.found[0].noted
+        starmap_navigator.notes.put(mut s, id, "nothing")
+        starmap_navigator.notes.put(mut s, "", "The quokka moved")
+        do_it(mut s, .Search { text: "quokka moved" })
+        assert s.answer.found.len() == 1 && s.answer.found[0].hit == .Pad
+        do_it(mut s, .Take { row: 0 })
+        assert s.tab == .Notes && s.book.page == .Pad && !s.searching
+    }
+}
+
+test "notes come back from their file as they were" {
+    let odd = "# \"Quotes\" \\ and ünïcödé 🚀\n\n\\*tab\there"
+    let all = [starmap_navigator.notes.Note { star: "Gaia DR3 1", name: "One", text: odd.clone(), at: 1798500000 }, starmap_navigator.notes.Note { star: "", name: "Scratchpad", text: "x", at: 5 }]
+    let back = starmap_navigator.store.read_notes(starmap_navigator.store.write_notes(all)) ?? []
+    assert back.len() == 2 && back[0].star == "Gaia DR3 1" && back[0].name == "One" && back[0].text == odd && back[0].at == 1798500000 && back[1].at == 5
+    for text in ["", "{", "[]", "{\"version\":2,\"notes\":[]}"] { assert starmap_navigator.store.read_notes(text).is_none() }
+}
+
+test "the last ten versions of the notes stay, one per hour" {
+    provide { std.sys.Host, std.os.Libc } {
+        let place = folder()?
+        defer { sweep(place) }
+        let (mark, none) = starmap_navigator.store.open_notes(place)
+        assert none.is_empty()
+        let s = three()
+        // The file's own date is the one of today.
+        let now = std.time.wall_ns() / 1000000000
+        starmap_navigator.notes.put(mut s, "Near", "text 0")
+        starmap_navigator.store.save_notes(mut mark, mut s.book, now, 0)?
+        assert starmap_navigator.store.versions(place).is_empty()
+        for i in 1..15u64 {
+            starmap_navigator.notes.put(mut s, "Near", "text $i")
+            // Only as if an hour had passed.
+            mark.kept = 0
+            starmap_navigator.store.save_notes(mut mark, mut s.book, now + i.to_i64() * 3600, 0)?
+        }
+        starmap_navigator.notes.put(mut s, "Near", "text 15")
+        starmap_navigator.store.save_notes(mut mark, mut s.book, now + 14 * 3600 + 60, 0)?
+        let old = starmap_navigator.store.versions(place)
+        assert old.len() == 10
+        assert std.sys.Fs.read_text("$place/older notes/${old[9]}")?.contains("text 13") && std.sys.Fs.read_text("$place/older notes/${old[0]}")?.contains("text 4")
+        assert std.sys.Fs.read_text("$place/notes.json")?.contains("text 15")
+    }
+}
+
+test "when a long text goes away at once, the version from before is kept" {
+    provide { std.sys.Host, std.os.Libc } {
+        let place = folder()?
+        defer { sweep(place) }
+        let (mark, _) = starmap_navigator.store.open_notes(place)
+        let s = three()
+        let now = std.time.wall_ns() / 1000000000
+        let long = std.text.join([ "word $i" for i in 0..100u64], " ")
+        starmap_navigator.notes.put(mut s, "Near", long)
+        starmap_navigator.store.save_notes(mut mark, mut s.book, now, 0)?
+        mark.kept = now
+        starmap_navigator.notes.put(mut s, "Near", "$long more")
+        starmap_navigator.store.save_notes(mut mark, mut s.book, now + 1, 0)?
+        assert starmap_navigator.store.versions(place).is_empty()
+        starmap_navigator.notes.put(mut s, "Near", "")
+        starmap_navigator.store.save_notes(mut mark, mut s.book, now + 2, 0)?
+        let old = starmap_navigator.store.versions(place)
+        assert old.len() == 1 && std.sys.Fs.read_text("$place/older notes/${old[0]}")?.contains("word 99 more")
+    }
+}
+
+test "a broken file with notes is kept, and the newest older version takes its place" {
+    provide { std.sys.Host, std.os.Libc } {
+        let place = folder()?
+        defer { sweep(place) }
+        let (mark, _) = starmap_navigator.store.open_notes(place)
+        let s = three()
+        starmap_navigator.notes.put(mut s, "Near", "first")
+        starmap_navigator.store.save_notes(mut mark, mut s.book, 100, 0)?
+        starmap_navigator.notes.put(mut s, "Near", "second")
+        s.book.careful = true
+        starmap_navigator.store.save_notes(mut mark, mut s.book, 200, 0)?
+        for i in 0..2u64 {
+            std.sys.Fs.write("$place/notes.json", std.bytes.of_str("{ half $i"))?
+            let (_, all) = starmap_navigator.store.open_notes(place)
+            assert all.len() == 1 && all[0].text == "first"
+        }
+        // Both broken files are still there.
+        assert std.sys.Fs.read_text("$place/notes-broken.json")? == "{ half 0" && std.sys.Fs.read_text("$place/notes-broken 2.json")? == "{ half 1"
+    }
+}
+
+test "two copies of the app don't lose each other's notes" {
+    provide { std.sys.Host, std.os.Libc } {
+        let place = folder()?
+        defer { sweep(place) }
+        let (one, _) = starmap_navigator.store.open_notes(place)
+        let (two, _) = starmap_navigator.store.open_notes(place)
+        let a = three()
+        let b = three()
+        starmap_navigator.notes.put(mut a, "Near", "from a")
+        starmap_navigator.store.save_notes(mut one, mut a.book, 100, 0)?
+        b.wall += 10
+        starmap_navigator.notes.put(mut b, "Far", "from b")
+        starmap_navigator.store.save_notes(mut two, mut b.book, 110, 0)?
+        let (_, all) = starmap_navigator.store.open_notes(place)
+        let s = three()
+        starmap_navigator.notes.fill(mut s, move all)
+        assert listed(s.book) == "Far: from b | Near: from a" && starmap_navigator.notes.has(s, 1) && starmap_navigator.notes.has(s, 2)
+    }
+}
+
+test "a note whose star is gone stays, and can still be opened" {
+    let s = three()
+    starmap_navigator.notes.fill(mut s, [starmap_navigator.notes.Note { star: "Gone 7", name: "Old Star", text: "still here", at: 5 }])
+    do_it(mut s, .OpenNote { star: "Gone 7" })
+    assert s.book.page == .Lost && starmap_navigator.notes.wanted(s) == .Some("Gone 7") && starmap_navigator.notes.title(s, "Gone 7") == "Old Star"
+    assert control(seen(s, s.window), "Note about Old Star").is_some()
+    // Writing in it keeps the name.
+    starmap_navigator.notes.put(mut s, "Gone 7", "more")
+    assert listed(s.book) == "Old Star: more"
+}
+
+/// Everything that a saved view keeps, and what follows from it.
+priv fn on_map(s: App) -> str {
+    let t = s.travel
+    let end = if s.planner.spread is .Some(r) { "${r.order.len()} ${r.last()}" } else { "none" }
+    "centre ${s.centre} radius ${s.radius} ${s.zoom} at ${s.looking_at.x} ${s.looking_at.y} ${s.looking_at.z} turned ${s.yaw} ${s.pitch} selected ${s.selected} filters ${s.filter} shown ${s.shown} ${s.inside} shapes ${s.shapes} route ${t.from} ${t.to} hop ${t.hop} kinds ${t.kinds} goal ${t.goal} speed ${t.drive.speed} push ${t.drive.push} pause ${t.pause} stops ${t.stops} hops ${t.hops} way ${s.way} engine ${t.engine_open} reach ${t.reach.is_some()} ${t.up_to} planner ${s.planner.open} ${s.planner.start} ${s.planner.building} ${s.planner.ships} ${starmap_navigator.planner.now(s)} spread $end"
+}
+
+test "a saved view opens exactly as it was, in every theme" {
+    provide { std.sys.Host, std.os.Libc } {
+        let place = folder()?
+        defer { sweep(place) }
+        // One with a route and reach, and one with the expansion.
+        for growing in [false, true] {
+            let s = busy()
+            if growing {
+                do_it(mut s, .Expansion { on: true })
+                let _ = work(mut s)
+                do_it(mut s, .Building { years: 35.0 })
+                do_it(mut s, .Ships { number: 3.0 })
+                let _ = work(mut s)
+                do_it(mut s, .Year { year: 412.0 })
+            }
+            do_it(mut s, .Shapes)
+            do_it(mut s, .SaveView)
+            starmap_navigator.store.save_views(place, s.shelf.all)?
+            let was = on_map(s)
+            for id in starmap_navigator.theme.all() {
+                let new = start(starmap_navigator.samples.catalog())
+                set_theme(mut new, id)
+                new.shelf.all = starmap_navigator.store.open_views(place)
+                do_it(mut new, .Radius { ly: 77.0 })
+                do_it(mut new, .Reach { on: true })
+                do_it(mut new, .OpenView { view: 0 })
+                let _ = work(mut new)
+                assert on_map(new) == was
+                assert new.theme == id && !new.shelf.open && new.shelf.missing.is_empty()
+                assert new.shapes_in[starmap_navigator.theme.number(id)] == new.shapes
+            }
+        }
+    }
+}
+
+test "a saved view with missing stars opens the rest and says which they are" {
+    let s = three()
+    do_it(mut s, .Pick { star: 2 })
+    do_it(mut s, .RouteHere { star: 2 })
+    do_it(mut s, .Radius { ly: 70.0 })
+    do_it(mut s, .SaveView)
+    // The same stars, but without Far.
+    let new = starmap_navigator.samples.app([starmap_navigator.samples.star("Near", 6.0, 0.0, 0.0), starmap_navigator.samples.star("Sun", 0.0, 0.0, 0.0)])
+    new.shelf.all = s.shelf.all.clone()
+    do_it(mut new, .OpenView { view: 0 })
+    assert new.shelf.missing == "Missing from the data now: Far" && new.shelf.open
+    assert new.centre == 1 && new.selected == 1 && new.radius == 70.0 && new.travel.to.is_none() && new.travel.from == 1
+}
+
+test "saved views: names, replacing, deleting, and undo" {
+    let s = three()
+    do_it(mut s, .SaveView)
+    do_it(mut s, .Named { keep: true })
+    do_it(mut s, .SaveView)
+    // Without a name of its own, it gets a number.
+    assert s.shelf.all[0].name == "Sun, 25 ly 2" && s.shelf.all[1].name == "Sun, 25 ly" && s.shelf.naming == .Some(0)
+    do_it(mut s, .TypeName { text: "  My view " })
+    do_it(mut s, .Named { keep: true })
+    assert s.shelf.all[0].name == "My view" && s.shelf.naming.is_none()
+    do_it(mut s, .NameView { view: 1 })
+    assert s.shelf.typed == "Sun, 25 ly"
+    do_it(mut s, .TypeName { text: "Other" })
+    do_it(mut s, .Named { keep: false })
+    assert s.shelf.all[1].name == "Sun, 25 ly"
+    do_it(mut s, .Radius { ly: 40.0 })
+    do_it(mut s, .ReplaceView { view: 0 })
+    assert s.shelf.all[0].name == "My view" && s.shelf.all[0].radius == 40.0
+    do_it(mut s, .UndoViews)
+    assert s.shelf.all[0].radius == 25.0 && s.shelf.before.is_none()
+    s.shelf.unsaved = false
+    do_it(mut s, .DeleteView { view: 0 })
+    assert s.shelf.all.len() == 1 && s.shelf.unsaved && control(seen(s, s.window), "Undo").is_some()
+    do_it(mut s, .UndoViews)
+    assert s.shelf.all.len() == 2 && s.shelf.all[0].name == "My view"
+}
+
+test "a broken file with views is kept beside a fresh start" {
+    provide { std.sys.Host, std.os.Libc } {
+        let place = folder()?
+        defer { sweep(place) }
+        std.sys.Fs.write("$place/views.json", std.bytes.of_str("{ half a fi"))?
+        assert starmap_navigator.store.open_views(place).is_empty() && std.sys.Fs.read_text("$place/views-broken.json")? == "{ half a fi"
+    }
+}
+
+test "the keys N, V and Command-S, in every theme" {
+    for theme in starmap_navigator.theme.all() {
+        let s = three()
+        do_it(mut s, .Theme { id: theme })
+        stroke(mut s, ui.KeyIn.Char { ch: 'n' }, ui.Mods {})
+        assert s.tab == .Notes && s.book.page == .Star && s.book.orders.len() == 1
+        stroke(mut s, ui.KeyIn.Char { ch: 'v' }, ui.Mods {})
+        assert s.shelf.open
+        stroke(mut s, .Escape, ui.Mods {})
+        assert !s.shelf.open && s.shelf.all.is_empty()
+        stroke(mut s, ui.KeyIn.Char { ch: 's' }, ui.Mods { cmd: true })
+        assert s.shelf.open && s.shelf.all.len() == 1 && s.shelf.naming == .Some(0)
+    }
+}
+
+test "every control of the notes and views has a name and can be reached with Tab, in every theme" {
+    provide { std.sys.Host } {
+        for theme in starmap_navigator.theme.all() { for size in [ui.Size { w: 1100.0, h: 720.0 }, ui.Size { w: 1440.0, h: 900.0 }] {
+            let s = journey()
+            s.window = size
+            do_it(mut s, .Theme { id: theme })
+            let id = s.catalog.stars[s.selected].id.clone()
+            starmap_navigator.notes.put(mut s, id, "# One\n\ntext")
+            starmap_navigator.notes.put(mut s, "", "Pad")
+            do_it(mut s, .WriteNote)
+            assert check_controls(mut s, size) == ""
+            let title = s.catalog.stars[s.selected].name.clone()
+            for name in ["Note about $title", "Heading", "Bold, Command-B", "Italic, Command-I", "Quote", "List", "Numbered list", "Checkbox", "Link, Command-K", "This star", "Scratchpad", "All notes", "Saved views"] {
+                if control(seen(s, size), name).is_none() { assert "no $name" == "" }
+            }
+            do_it(mut s, .Linking { open: true })
+            assert check_controls(mut s, size) == ""
+            do_it(mut s, .Page { page: .All })
+            assert check_controls(mut s, size) == ""
+            do_it(mut s, .SaveView)
+            assert check_controls(mut s, size) == ""
+            do_it(mut s, .Named { keep: true })
+            let one = s.shelf.all[0].name.clone()
+            assert check_controls(mut s, size) == ""
+            for name in ["Open $one", "Rename $one", "Replace $one", "Delete $one", "Save this view"] { if control(seen(s, size), name).is_none() { assert "no $name" == "" } }
+        } }
+    }
+}
+
+/// Whether something that VoiceOver knows is exactly there.
+priv fn has_box(s: App, id: ui.Id) -> bool {
+    let w = seen(s, s.window)
+    for i in 0..w.a11y.update.nodes.len() { if w.a11y.update.nodes[i].id == id { return true } }
+    false
+}
+
+test "a note is wanted while the engine covers it: the engine goes away when there is no room for both, in every theme" {
+    for theme in starmap_navigator.theme.all() {
+        let s = three()
+        do_it(mut s, .Theme { id: theme })
+        for size in [ui.Size { w: 1100.0, h: 720.0 }, ui.Size { w: 1440.0, h: 1500.0 }] {
+            s.window = size
+            s.tab = .Facts
+            if !s.travel.engine_open { do_it(mut s, .Engine) }
+            do_it(mut s, .WriteNote)
+            assert s.travel.engine_open == (size.h > 1000.0) && control(seen(s, s.window), "Note about the Sun").is_some()
+            // The ids that the editor and the keyboard go by lead to something.
+            assert has_box(s, starmap_navigator.theme.note(theme))
+            do_it(mut s, .Linking { open: true })
+            assert has_box(s, starmap_navigator.theme.address(theme))
+            do_it(mut s, .SaveView)
+            assert has_box(s, starmap_navigator.theme.view_name(theme, 0))
+            do_it(mut s, .Shelf { open: false })
+            do_it(mut s, .Linking { open: false })
+        }
+    }
+}

@@ -1,0 +1,71 @@
+/// A simple star drive: how long a flight takes outside and on board.
+/// Special relativity, in years and light years. Uses f64, because near light speed f32 is too coarse.
+namespace starmap_navigator.engine
+
+/// 9.80665 m/s2 in light years per year, per year.
+pub const G: f64 = 1.0322952755535966
+
+@derive(Copy)
+pub struct Drive {
+    /// Cruising speed as a part of light speed, from 0.05 to 1.
+    pub speed: f64 = 0.2
+    /// Speeding up and slowing down, in Earth gravities. 0 means at once.
+    pub push: f64 = 0.0
+}
+
+@derive(Copy)
+pub struct Trip { pub outside: f64, pub on_board: f64, pub top_speed: f64 }
+
+/// One flight that starts and ends at rest. `distance` is in light years.
+pub fn trip(d: Drive, distance: f64) -> Trip {
+    if distance <= 0.0 { return Trip { outside: 0.0, on_board: 0.0, top_speed: 0.0 } }
+    if d.push <= 0.0 {
+        let b = std.num.clamp(d.speed, 0.05, 1.0)
+        // At light speed itself the time on board is 0. Only light can do this.
+        return Trip { outside: distance / b, on_board: distance / b * std.f64.sqrt(1.0 - b * b), top_speed: b }
+    }
+    let a = d.push * G
+    let b = std.num.clamp(d.speed, 0.05, 0.999999)
+    let gamma = 1.0 / std.f64.sqrt(1.0 - b * b)
+    let runway = (gamma - 1.0) / a
+    if runway * 2.0 <= distance {
+        let cruise = distance - runway * 2.0
+        let rise = 0.5 * std.f64.ln((1.0 + b) / (1.0 - b)) / a
+        return Trip { outside: 2.0 * gamma * b / a + cruise / b, on_board: 2.0 * rise + cruise / (b * gamma), top_speed: b }
+    }
+    // Too short to reach the cruising speed: speed up half the way, slow down the other half.
+    let peak = 1.0 + a * distance * 0.5
+    let top = std.f64.sqrt(1.0 - 1.0 / (peak * peak))
+    Trip { outside: 2.0 * peak * top / a, on_board: 2.0 * std.f64.ln(peak + std.f64.sqrt(peak * peak - 1.0)) / a, top_speed: top }
+}
+
+/// How far a ship has come `years` after it left, as seen from outside.
+pub fn passed(d: Drive, distance: f64, years: f64) -> f64 {
+    let whole = trip(d, distance).outside
+    if years <= 0.0 { return 0.0 }
+    if years >= whole { return distance }
+    if d.push <= 0.0 { return distance * years / whole }
+    // Slowing down is speeding up seen from the other end.
+    if years > whole * 0.5 { return distance - passed(d, distance, whole - years) }
+    let a = d.push * G
+    let b = std.num.clamp(d.speed, 0.05, 0.999999)
+    let gamma = 1.0 / std.f64.sqrt(1.0 - b * b)
+    let rise = gamma * b / a
+    if years < rise { (std.f64.sqrt(1.0 + a * years * a * years) - 1.0) / a } else { (gamma - 1.0) / a + (years - rise) * b }
+}
+
+/// The clocks on arrival after each hop, with a full stop and `pause` years at each star on the way.
+/// `top_speed` is that of the hop alone.
+pub fn arrivals(d: Drive, hops: [f64], pause: f64) -> Vec<Trip> {
+    let out: Vec<Trip> = []
+    let outside: f64 = 0.0
+    let on_board: f64 = 0.0
+    for i in 0..hops.len() {
+        let t = trip(d, hops[i])
+        let wait = if i > 0 { pause } else { 0.0 }
+        outside += t.outside + wait
+        on_board += t.on_board + wait
+        out.push(Trip { outside, on_board, top_speed: t.top_speed })
+    }
+    out
+}

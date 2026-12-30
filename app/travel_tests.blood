@@ -1,0 +1,56 @@
+/// Settings of a journey, and what they lead to.
+namespace starmap_navigator.travel
+
+test "kinds of stops: any object, or at least one of the others" {
+    let k: u32 = 1u32
+    assert allows(k, 3, false)
+    // Brown dwarfs, then stars with planets as well.
+    k = switched(k, 4)
+    assert !allows(k, 0, true) && allows(k, 5, false)
+    k = switched(k, 5)
+    assert allows(k, 0, true) && allows(k, 5, false) && !allows(k, 0, false) && !allows(k, 4, false)
+    assert switched(k, 0) == 1u32
+    // Without any kind there would be no stops at all.
+    assert switched(switched(k, 4), 5) == 1u32
+    // Each kind of dwarf allows its own group, and no other.
+    let groups: [u64] = [0, 1, 4, 5]
+    for i in 0..4u64 {
+        let one = switched(1u32, i + 1)
+        for g in 0..starmap_navigator.filter.GROUPS { assert allows(one, g, true) == (g == groups[i]) }
+        assert kind_name(i + 1) == starmap_navigator.filter.group_name(groups[i])
+    }
+}
+
+test "years have fewer decimals when there are more of them" {
+    assert years(4.717) == "4.72" && years(21.23) == "21.2" && years(244.45) == "244" && years(0.0) == "0" && years(12345.6) == "12,346"
+    assert years(9.996) == "10.0" && years(99.96) == "100"
+}
+
+test "a limit that works lies on a step of the slider" {
+    assert enough(11.4959) == 11.5 && enough(11.5) == 11.5 && enough(11.51) == 12.0 && enough(7.498) == 7.5
+}
+
+test "a value between two steps of the slider" {
+    let s = speeds()
+    assert between(s, 0.05) == 0.0 && between(s, 1.0) == 22.0 && between(s, 0.2) == 3.0
+    assert std.f32.abs(between(s, 0.97) - 18.5) < 0.01
+    let p = pushes()
+    assert between(p[0..14], 0.01) == 0.0 && between(p[0..14], 1.0) == 13.0
+}
+
+test "with speeding up, light speed is out of reach" {
+    assert cruise(starmap_navigator.engine.Drive { speed: 1.0, push: 0.5 }) == 0.999999 && cruise(starmap_navigator.engine.Drive { speed: 1.0 }) == 1.0
+}
+
+test "the strip fills its room, or shows the stops that fit" {
+    // Three hops of 10, 5 and 5 light years. Each has room for its texts, and the rest is shared by length.
+    let a = strip([10.0, 5.0, 5.0], 800.0, 0.0)
+    assert a.first == 0 && a.at.len() == 4 && a.at[0] == 75.0 && std.f32.abs(a.at[3] - 725.0) < 0.1
+    assert std.f32.abs((a.at[1] - a.at[0]) - 250.0) < 0.1 && std.f32.abs((a.at[2] - a.at[1]) - 200.0) < 0.1
+    let many: Vec<f64> = Vec.filled(25, 9.0)
+    let b = strip(many, 612.0, 0.0)
+    assert b.first == 0 && b.at.len() == 4 && b.at[0] == 75.0 && std.f32.abs(b.at[3] - 537.0) < 0.1
+    // The last stop stays at the end, however far one goes.
+    assert strip(many, 612.0, 7.0).first == 7 && strip(many, 612.0, 99.0).first == 22
+    assert strip([4.2], 612.0, 0.0).at.len() == 2
+}

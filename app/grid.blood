@@ -1,0 +1,102 @@
+/// Stars sorted into cubes, so a search for hops only looks at the cubes around a star. No window needed.
+namespace starmap_navigator.grid
+
+/// A star within reach of another, and how far it is.
+@derive(Copy)
+pub struct Hop { pub star: u64, pub ly: f32 }
+
+/// The stars of one cube lie side by side, the ones that are taken out behind the others.
+pub struct Grid {
+    least: math.Vec3
+    side: f32
+    nx: u64
+    ny: u64
+    nz: u64
+    start: Vec<u64>
+    left: Vec<u64>
+    at: Vec<math.Vec3>
+    star: Vec<u64>
+    /// The place of each star in `at` and `star`.
+    place: Vec<u64>
+}
+
+priv fn step(x: f32, least: f32, side: f32) -> u64 { std.f32.max(0.0, (x - least) / side).to_u64() }
+
+priv fn cube(g: Grid, p: math.Vec3) -> u64 { (step(p.x, g.least.x, g.side) * g.ny + step(p.y, g.least.y, g.side)) * g.nz + step(p.z, g.least.z, g.side) }
+
+/// `on` says which stars are in the grid. Hops up to `longest` can be asked for.
+pub fn build(at: [math.Vec3], on: [bool], longest: f32) -> Grid {
+    let lo = math.Vec3.new(1.0e30, 1.0e30, 1.0e30)
+    let hi = math.Vec3.new(-1.0e30, -1.0e30, -1.0e30)
+    let many: u64 = 0
+    for i in 0..at.len() {
+        if !on[i] { continue }
+        many += 1
+        lo = math.Vec3.new(std.f32.min(lo.x, at[i].x), std.f32.min(lo.y, at[i].y), std.f32.min(lo.z, at[i].z))
+        hi = math.Vec3.new(std.f32.max(hi.x, at[i].x), std.f32.max(hi.y, at[i].y), std.f32.max(hi.z, at[i].z))
+    }
+    if many == 0 { lo = math.Vec3.ZERO; hi = lo }
+    // Never so small that empty cubes would outnumber the stars by far.
+    let wide = std.f32.max(hi.x - lo.x, std.f32.max(hi.y - lo.y, hi.z - lo.z))
+    let side = std.f32.max(std.f32.max(longest, wide / 48.0), 0.001)
+    let g = Grid {
+        least: lo, side, nx: step(hi.x, lo.x, side) + 1, ny: step(hi.y, lo.y, side) + 1, nz: step(hi.z, lo.z, side) + 1
+        start: [], left: [], at: Vec.filled(many, math.Vec3.ZERO), star: Vec.filled(many, 0), place: Vec.filled(at.len(), 0)
+    }
+    let cubes = g.nx * g.ny * g.nz
+    g.start = Vec.filled(cubes, 0)
+    g.left = Vec.filled(cubes, 0)
+    for i in 0..at.len() { if on[i] { g.left[cube(g, at[i])] += 1 } }
+    let sum: u64 = 0
+    for c in 0..cubes {
+        g.start[c] = sum
+        sum += g.left[c]
+        g.left[c] = 0
+    }
+    for i in 0..at.len() {
+        if !on[i] { continue }
+        let c = cube(g, at[i])
+        let k = g.start[c] + g.left[c]
+        g.at[k] = at[i]
+        g.star[k] = i
+        g.place[i] = k
+        g.left[c] += 1
+    }
+    g
+}
+
+/// Takes a star out, so nobody looks at it again.
+pub fn Grid.remove(mut g: Grid, star: u64) {
+    let k = g.place[star]
+    let c = cube(g, g.at[k])
+    let last = g.start[c] + g.left[c] - 1
+    let other = g.star[last]
+    let p = g.at[k]
+    g.at[k] = g.at[last]
+    g.star[k] = other
+    g.place[other] = k
+    g.at[last] = p
+    g.star[last] = star
+    g.place[star] = last
+    g.left[c] -= 1
+}
+
+/// Puts all stars that are still in the grid and at most `longest` away from `p` into `out`.
+pub fn Grid.around(g: Grid, p: math.Vec3, longest: f32, mut out: Vec<Hop>) {
+    out.clear()
+    // Works for a place outside the grid too.
+    let x0 = step(p.x - longest, g.least.x, g.side)
+    let y0 = step(p.y - longest, g.least.y, g.side)
+    let z0 = step(p.z - longest, g.least.z, g.side)
+    let x1 = std.num.min(step(p.x + longest, g.least.x, g.side) + 1, g.nx)
+    let y1 = std.num.min(step(p.y + longest, g.least.y, g.side) + 1, g.ny)
+    let z1 = std.num.min(step(p.z + longest, g.least.z, g.side) + 1, g.nz)
+    for x in x0..x1 { for y in y0..y1 { for z in z0..z1 {
+        let c = (x * g.ny + y) * g.nz + z
+        let first = g.start[c]
+        for k in first..first + g.left[c] {
+            let ly = starmap_navigator.route.gap(p, g.at[k])
+            if ly <= longest { out.push(Hop { star: g.star[k], ly }) }
+        }
+    } } }
+}
