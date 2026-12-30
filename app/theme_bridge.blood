@@ -65,6 +65,7 @@ pub fn window(s: starmap_navigator.App, mut v: ui.View<starmap_navigator.Msg>) {
                 v.row("gap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End }) { mut v =>
                     starmap_navigator.panels.centre(s, t, mut v)
                 }
+                starmap_navigator.panels.title_bar(mut v)
                 v.row("right-end", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => starmap_navigator.panels.shelf_button(s, t, mut v) }
                 starmap_navigator.panels.title_bar(mut v)
             }

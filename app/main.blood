@@ -202,6 +202,8 @@ pub struct App {
     pub radius_typed: str = ""
     /// The ring of Dial is being turned.
     pub turning: bool = false
+    /// What the ring showed before the last click on it.
+    pub ring_was: f32 = 0.0
     /// The settings changed and are not saved yet.
     pub unsaved: bool = false
     pub book: starmap_navigator.notes.Book = starmap_navigator.notes.Book {}
@@ -468,6 +470,12 @@ pub fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Down { x, y, clicks, room } => {
             close_search(mut s, mut cmds)
             if clicks == 2 {
+                if s.theme == .Dial && starmap_navigator.theme_dial.is_title_bar(s, x, y, room) {
+                    // The ring runs through it. What the first click set there was not meant.
+                    if starmap_navigator.theme_dial.on_ring(s, x, y, room).is_some() { if s.planner.open { on(mut s, .Year { year: s.ring_was }, mut cmds) } else { set_radius(mut s, s.ring_was) } }
+                    s.title_clicked = true
+                    return
+                }
                 let found = starmap_navigator.map.hit(s, x, y, room)
                 if found.len() > 0 {
                     select(mut s, found[0])
@@ -477,6 +485,7 @@ pub fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
             if s.theme == .Dial { if starmap_navigator.theme_dial.on_ring(s, x, y, room) is .Some(sets) {
                 s.turning = true
+                s.ring_was = if s.planner.open { starmap_navigator.planner.now(s).to_f32() } else { s.zoom }
                 on(mut s, sets, mut cmds)
             } }
             s.drag = .Some(Drag { x, y, moved: 0.0 })

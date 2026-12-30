@@ -289,6 +289,43 @@ test "the credits: they name every source, and every link can be reached with Ta
     }
 }
 
+test "a double click on a free place of the title bar, in every theme" {
+    for id in starmap_navigator.theme.all() {
+        let s = three()
+        s.window = ui.Size { w: 1280.0, h: 820.0 }
+        set_theme(mut s, id)
+        // The name of the app, and the free part between it and what is at the right.
+        let places: [f32] = match id { .Bridge => [160.0, 800.0, 1000.0], .Dial => [170.0, 420.0, 900.0, 1130.0], .Chart => [180.0, 700.0], .Dark => [200.0, 420.0], .Green => [480.0, 620.0], .Blood => [200.0, 420.0] }
+        for i in 0..places.len() {
+            s.title_clicked = false
+            let w = seen(s, s.window)
+            let y: f32 = if id == .Green { 45.0 } else { 26.0 }
+            for _ in 0..2 {
+                w.input_with(mut s, .Down { x: places[i], y }, draw, hand_on)
+                w.input_with(mut s, .Up { x: places[i], y }, draw, hand_on)
+            }
+            assert if s.title_clicked { "" } else { "${starmap_navigator.theme.name(id)} at ${places[i]}" } == ""
+        }
+        assert s.selected == s.sun && s.centre == s.sun
+    }
+}
+
+test "in Dial, a double click on the ring at the top edge fills the screen and leaves the radius alone" {
+    let s = three()
+    s.window = ui.Size { w: 1280.0, h: 820.0 }
+    set_theme(mut s, .Dial)
+    let was = s.radius
+    let (x, y) = on_the_ring(s, 54.0)
+    assert y < 52.0
+    for i in 0..2u64 {
+        let w = seen(s, s.window)
+        w.input_with(mut s, .Down { x, y }, draw, hand_on)
+        if i == 1 { w.input_with(mut s, .Down { x, y }, draw, hand_on) } else { assert s.radius != was; s.radius = was; do_it(mut s, .Radius { ly: was }) }
+        w.input_with(mut s, .Up { x, y }, draw, hand_on)
+    }
+    assert s.title_clicked && s.radius == was && !s.turning
+}
+
 /// Where the ring of Dial is for this radius.
 priv fn on_the_ring(s: App, ly: f32) -> (f32, f32) {
     let p = starmap_navigator.theme.place(s, s.window)

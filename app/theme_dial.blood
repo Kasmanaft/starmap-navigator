@@ -339,6 +339,9 @@ priv fn note(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, tall: f
     starmap_navigator.panels.solid(mut v)
 }
 
+/// The map reaches up to the edge of the window. What is free there is the title bar, as in the other themes.
+pub fn is_title_bar(s: starmap_navigator.App, x: f32, y: f32, size: ui.Size) -> bool { y < TOP && starmap_navigator.map.hit(s, x, y, size).is_empty() }
+
 /// Whether the facts or the neighbours are at this place of the map.
 pub fn scrolls_at(s: starmap_navigator.App, x: f32, y: f32, size: ui.Size) -> bool {
     starmap_navigator.theme.has_side(s, size.w) && x > size.w - EDGE - RIGHT - 8.0 && y < size.h - UNDER - low_tall(size.w) - 12.0
