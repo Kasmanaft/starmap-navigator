@@ -20,7 +20,7 @@ A finished app from someone else is not notarized by Apple, so macOS blocks it t
 
 ## Build it
 
-You need a Mac with Apple silicon, macOS 15 or newer, the Xcode Command Line Tools, and Blood 0.0.26.
+You need a Mac with Apple silicon, macOS 15 or newer, the Xcode Command Line Tools, and Blood 0.0.28.
 
 ```sh
 tools/bundle.sh

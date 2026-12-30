@@ -1,5 +1,5 @@
 /// The 3D view: turning, projecting and drawing. Everything is triangles and text,
-/// because `ui` 0.0.26 has no custom 3D view and no own shaders.
+/// because `ui` 0.0.28 has no custom 3D view and no own shaders.
 namespace starmap_navigator.sky
 
 /// 85 degrees. The map never tips over.
