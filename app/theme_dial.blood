@@ -182,7 +182,7 @@ priv fn reading(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, p: s
     let (ix, iy) = point(p, r - 30.0, here)
     let right = if starmap_navigator.theme.has_side(s, w) { w - EDGE - RIGHT - 4.0 } else { w - 8.0 }
     // The longer the text about the centre, the lower the last switch under it.
-    let texts: f32 = (if s.planner.open { 40.0 } else { 0.0 }) + if s.centre == s.sun { 430.0 } else if s.radius > starmap_navigator.complete_radius(s) { 510.0 } else { 460.0 }
+    let texts: f32 = (if s.planner.open { 40.0 } else { 0.0 }) + (if starmap_navigator.frame.has_route(s) { 50.0 } else { 0.0 }) + if !starmap_navigator.frame.is_away(s) { 430.0 } else if s.radius > starmap_navigator.complete_radius(s) { 510.0 } else { 460.0 }
     let (x, y): (f32, f32) = if oy < 16.0 { (ix - wide * 0.5, iy + 6.0) } else if oy > p.area.y + p.area.h - 12.0 { (if ox < p.x { ix } else { ix - wide }, iy) }
         else if ox < p.x - 20.0 { if ox - wide < (if oy > texts { 214.0 } else { EDGE + MEANING + 8.0 }) { (ix, iy) } else { (ox - wide, oy) } }
         else if ox + wide > right { (ix - wide, iy) } else { (ox, oy) }
@@ -275,7 +275,7 @@ priv fn left(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, mut v: 
     v.col("centre", ui.Box { gap: 2.0 }) { mut v =>
         v.row("where", ui.Box { gap: 5.0, align: .Baseline }) { mut v =>
             starmap_navigator.panels.words(mut v, "what", "Centred on", 13.0, t.face.plain, t.quiet)
-            starmap_navigator.panels.words(mut v, "name", starmap_navigator.panels.called(s, s.centre), 13.0, t.face.strong, t.text)
+            starmap_navigator.panels.words(mut v, "name", starmap_navigator.frame.middle_name(s), 13.0, t.face.strong, t.text)
         }
         v.row("radius", ui.Box { gap: 3.0, align: .Center }) { mut v =>
             starmap_navigator.panels.words(mut v, "what", "Radius", 13.0, t.face.plain, t.quiet)
@@ -285,13 +285,14 @@ priv fn left(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, mut v: 
         // The ring is for the years now.
         if s.planner.open { starmap_navigator.panels.slider(mut v, t, "slider", "Radius in light years", s.radius, starmap_navigator.panels.radius_track(s, t.accent), 200.0) { ly => .Radius { ly } } }
         starmap_navigator.panels.radius_warning(s, t, 13.0, mut v)
-        if s.centre != s.sun { starmap_navigator.panels.link(mut v, t, "home", "Back to the Sun", .Centre { star: s.sun }) }
+        if starmap_navigator.frame.is_away(s) { starmap_navigator.panels.link(mut v, t, "home", "Back to the Sun", .Centre { star: s.sun }) }
     }
     v.col("meaning", ui.Box { w: .Fixed { pt: MEANING }, gap: 2.0 }) { mut v =>
         starmap_navigator.panels.meaning(s, t, MEANING, mut v)
         starmap_navigator.panels.show_all(s, t, mut v)
     }
     v.col("planets", ui.Box { gap: 8.0 }) { mut v => starmap_navigator.panels.planet_toggles(s, t, mut v) }
+    if starmap_navigator.frame.has_route(s) { v.row("route-view-place", ui.Box { gap: 8.0 }) { mut v => starmap_navigator.panels.route_view(s, t, mut v) } }
 }
 
 /// The selected star with its neighbours under the facts. The settings of the ship take its place when there is no room for both.

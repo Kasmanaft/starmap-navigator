@@ -5,14 +5,16 @@ test "what is written can be read again" {
     let k = Kept { theme: .Chart, shapes: [true, false, true, false, true, true] }
     let back = read(write(k)) ?? fresh()
     assert back.theme == .Chart && back.shapes == [true, false, true, false, true, true]
-    assert write(back) == write(k)
+    assert write(back) == write(k) && !back.route_view && back.others
+    let other = read(write(Kept { theme: .Dial, shapes: back.shapes.clone(), route_view: true, others: false })) ?? fresh()
+    assert other.route_view && !other.others
     let new = fresh()
     assert new.theme == .Bridge && new.shapes == [false, false, true, false, true, false]
 }
 
 test "a file that makes no sense is not read" {
     for text in ["", "{", "[]", "null", "{\"version\":1}", "{\"version\":2,\"theme\":\"Dial\",\"shapes\":[]}", "{\"version\":1,\"theme\":\"Moon\",\"shapes\":[]}"] { assert read(text).is_none() }
-    assert read("{\"version\":1,\"theme\":\"Dial\",\"shapes\":[\"Moon\"]}") is .Some(_)
+    assert read("{\"version\":1,\"theme\":\"Dial\",\"shapes\":[\"Moon\"]}") is .Some(k) && !k.route_view && k.others
 }
 
 test "saving, and a broken file is kept beside a fresh start" {

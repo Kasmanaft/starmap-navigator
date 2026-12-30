@@ -34,6 +34,9 @@ pub struct View {
     building: f32
     ships: u64
     year: f64
+    /// The radius in the route view. Without it, the view shows the usual map. Views from older versions have neither.
+    framed: Option<f32>
+    others: Option<bool>
 }
 
 /// The list as it was before the last change, and what that change was.
@@ -61,8 +64,9 @@ priv fn maybe(s: starmap_navigator.App, star: Option<u64>) -> Option<Place> { if
 /// Everything on the map now.
 pub fn take(s: starmap_navigator.App, name: str) -> View {
     let t = s.travel
+    let (radius, framed): (f32, Option<f32>) = if s.frame.now is .Some(f) { (f.before, .Some(s.zoom)) } else { (s.zoom, .None) }
     View {
-        name: name.clone(), centre: place(s, s.centre), radius: s.zoom, yaw: s.yaw, pitch: s.pitch
+        name: name.clone(), centre: place(s, s.centre), radius, framed, others: .Some(s.frame.others), yaw: s.yaw, pitch: s.pitch
         off: s.filter.off, planets: s.filter.planets, mild: s.filter.mild, shapes: s.shapes, selected: place(s, s.selected)
         from: place(s, t.from), to: maybe(s, t.to), hop: t.hop, kinds: t.kinds, goal: starmap_navigator.panels.goal_name(goal_number(t.goal))
         reach: t.reach.is_some(), up_to: t.up_to, speed: t.drive.speed, push: t.drive.push, pause: t.pause, engine: t.engine_open
@@ -82,6 +86,8 @@ priv fn seek(s: starmap_navigator.App, p: Place, mut gone: Vec<str>) -> Option<u
 
 /// Shows a view exactly as it was. Says which stars are missing from the data now.
 pub fn open(mut s: starmap_navigator.App, v: View, mut cmds: ui.Cmds<starmap_navigator.Msg>) -> str {
+    s.frame.now = .None
+    s.frame.lean = 0.0
     let gone: Vec<str> = []
     let centre = seek(s, v.centre, mut gone) ?? s.sun
     let selected = seek(s, v.selected, mut gone) ?? centre
@@ -109,12 +115,14 @@ pub fn open(mut s: starmap_navigator.App, v: View, mut cmds: ui.Cmds<starmap_nav
     starmap_navigator.travel.set_drive(mut s, starmap_navigator.engine.Drive { speed: v.speed, push: v.push })
     starmap_navigator.planner.restore(mut s, v.expansion, start, v.building, v.ships, v.year, mut cmds)
     starmap_navigator.travel.plan(mut s, true)
+    starmap_navigator.show_route(mut s, v.framed, v.others ?? true)
     starmap_navigator.show_reach(mut s, v.reach, v.up_to)
     if gone.is_empty() { "" } else { "Missing from the data now: ${std.text.join(gone, ", ")}" }
 }
 
 /// A first name for a new view. No two are the same.
 pub fn new_name(s: starmap_navigator.App) -> str {
+    if s.frame.now is .Some(f) { return unique(s.shelf, "${s.catalog.stars[f.from].name} to ${s.catalog.stars[f.to].name}, route view", .None) }
     let end: str = if s.planner.open { ", expansion" } else if s.travel.to is .Some(to) { ", route to ${starmap_navigator.panels.called(s, to)}" } else if s.travel.reach.is_some() { ", reach" } else { "" }
     let name = "${s.catalog.stars[s.centre].name}, ${std.text.fmt_f32_fixed(s.radius, 0)} ly$end"
     unique(s.shelf, name, .None)

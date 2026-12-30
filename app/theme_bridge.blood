@@ -79,6 +79,7 @@ pub fn window(s: starmap_navigator.App, mut v: ui.View<starmap_navigator.Msg>) {
                 }
                 starmap_navigator.panels.rule(mut v, "left-of-map", t.line, false)
                 starmap_navigator.map.view(s, t, room, mut v) { mut v =>
+                    starmap_navigator.panels.route_view_on_map(s, t, room, mut v)
                     if s.searching && !s.query.is_empty() { starmap_navigator.panels.results(s, t, wide, mut v) }
                     if !has_side { starmap_navigator.panels.unfold(t, mut v) }
                     starmap_navigator.panels.shelf_on_map(s, t, room, mut v)

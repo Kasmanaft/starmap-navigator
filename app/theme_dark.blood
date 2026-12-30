@@ -309,6 +309,7 @@ pub fn window(s: starmap_navigator.App, mut v: ui.View<starmap_navigator.Msg>) {
                 }
                 beam(mut v, "left-of-map", false)
                 starmap_navigator.map.view(s, t, room, mut v) { mut v =>
+                    starmap_navigator.panels.route_view_on_map(s, t, room, mut v)
                     if !side { starmap_navigator.panels.unfold(t, mut v) }
                     starmap_navigator.panels.shelf_on_map(s, t, room, mut v)
                 }
@@ -361,9 +362,9 @@ priv fn emblem(mut v: ui.View<starmap_navigator.Msg>) {
 priv fn about(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, mut v: ui.View<starmap_navigator.Msg>) {
     v.row("centre", ui.Box { w: .Hug, align: .Baseline, gap: 5.0 }) { mut v =>
         starmap_navigator.panels.words(mut v, "what", "Centred on", 14.0, t.face.plain, t.quiet)
-        starmap_navigator.panels.words(mut v, "name", "${starmap_navigator.panels.called(s, s.centre)},", 14.0, t.face.strong, t.text)
+        starmap_navigator.panels.words(mut v, "name", "${starmap_navigator.frame.middle_name(s)},", 14.0, t.face.strong, t.text)
         starmap_navigator.panels.words(mut v, "shown", starmap_navigator.panels.shown_of(s), 14.0, t.face.plain, t.quiet)
-        if s.centre != s.sun { starmap_navigator.panels.link(mut v, t, "home", "Back to the Sun", .Centre { star: s.sun }) }
+        if starmap_navigator.frame.is_away(s) { starmap_navigator.panels.link(mut v, t, "home", "Back to the Sun", .Centre { star: s.sun }) }
     }
 }
 

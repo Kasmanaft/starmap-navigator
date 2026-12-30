@@ -256,7 +256,7 @@ pub fn list_tall(s: starmap_navigator.App, window: ui.Size) -> f32 {
 
 /// Where on the map the centre is, how far the radius reaches, and where names may be. `size` is the room of the map.
 pub fn place(s: starmap_navigator.App, size: ui.Size) -> starmap_navigator.sky.Place {
-    match s.theme {
+    let usual = match s.theme {
         .Bridge => starmap_navigator.sky.middle(size.w, size.h)
         .Dial => starmap_navigator.theme_dial.place(s, size)
         .Chart => starmap_navigator.theme_chart.place(size)
@@ -264,14 +264,26 @@ pub fn place(s: starmap_navigator.App, size: ui.Size) -> starmap_navigator.sky.P
         .Green => starmap_navigator.theme_green.place(size)
         .Blood => starmap_navigator.theme_blood.place(size)
     }
+    starmap_navigator.frame.place(s, usual, size)
 }
 
 /// Where the map has no names, because something of the theme lies there.
 pub fn covered(s: starmap_navigator.App, size: ui.Size) -> Vec<ui.Rect> {
-    match s.theme {
+    let out: Vec<ui.Rect> = match s.theme {
         .Dark => starmap_navigator.theme_dark.covered(size)
         .Green => starmap_navigator.theme_green.covered(size)
         _ => []
+    }
+    if starmap_navigator.panels.route_view_at(s, size) is .Some(r) { out.push(r) }
+    out
+}
+
+/// Where the switches of the route view begin on the map. The arch of Dark leaves no room at the top.
+pub fn corner(id: Id, size: ui.Size) -> (f32, f32) {
+    match id {
+        .Dark => (34.0, size.h - 46.0)
+        .Green => (16.0, 14.0)
+        _ => (12.0, 12.0)
     }
 }
 

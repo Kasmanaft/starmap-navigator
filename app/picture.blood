@@ -68,6 +68,8 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std
             "settings" => .Settings { open: true }
             "about" => .About
             "fold" => .Fold
+            "route" => .RouteView
+            "alone" => .OtherStars
             _ => if more.starts_with("search=") { .Search { text: more[7..more.len()].clone() } }
                 else if more.starts_with("only=") { .Only { group: (more.byte(5) - 48u8).to_u64() } }
                 else if more.starts_with("off=") { .Flip { group: (more.byte(4) - 48u8).to_u64() } }

@@ -31,11 +31,13 @@ pub fn refill(mut s: starmap_navigator.App) {
     let keys: Vec<Key> = Vec.with_capacity(s.shown)
     // The hottest and the most planets first. The nearest and A first.
     let down = (s.list.by == .Heat || s.list.by == .Planets) != s.list.back
+    // In the route view, the order is by the distance from the middle of the route, but the list shows the one from the centre.
+    let moved = starmap_navigator.frame.is_on(s)
     for i in 0..s.inside {
         let star = s.order[i].star
         if !starmap_navigator.passes(s, star) { continue }
         let value: Option<f32> = match s.list.by {
-            .Far => .Some(i.to_f32())
+            .Far => .Some(if moved { starmap_navigator.distance(s, s.centre, star) } else { i.to_f32() })
             .Name => .Some(s.ranks[star].to_f32())
             .Heat => if s.catalog.stars[star].temperature.n is .Some(k) { .Some(k.to_f32()) } else { .None }
             .Planets => if s.catalog.stars[star].planets > 0 { .Some(s.catalog.stars[star].planets.to_f32()) } else { .None }
@@ -43,7 +45,7 @@ pub fn refill(mut s: starmap_navigator.App) {
         let key: f32 = if value is .Some(x) { if down { 0.0 - x } else { x } } else { 1000000000.0 }
         keys.push(Key { star, key, far: i })
     }
-    if s.list.by != .Far || s.list.back { keys.sort_by { (a: Key, b: Key) -> Ordering => if a.key < b.key { .Less } else if a.key > b.key { .Greater } else { a.far.cmp(b.far) } } }
+    if moved || s.list.by != .Far || s.list.back { keys.sort_by { (a: Key, b: Key) -> Ordering => if a.key < b.key { .Less } else if a.key > b.key { .Greater } else { a.far.cmp(b.far) } } }
     for i in 0..keys.len() { s.list.rows.push(keys[i].star) }
 }
 

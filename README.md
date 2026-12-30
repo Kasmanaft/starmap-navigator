@@ -10,6 +10,10 @@ It has six looks with the same features. Everything works with the keyboard too,
 | **Dark** | **Green** | **Blood** |
 | ![Dark: iron, brass and parchment](pictures/dark.png) | ![Green: a green screen with large keys beside it](pictures/green.png) | ![Blood: black, white and red stamps](pictures/blood.png) |
 
+For a route, the route view shows only what matters: the map moves to the middle of the route, lays it across the window, and leaves out what is farther away. The other stars are dim, or hidden.
+
+![The route view: the way to TRAPPIST-1 with its stops, and a few dim stars around it](pictures/route-view.png)
+
 *Written in [Blood](https://github.com/anomalyco/blood), an early pre-alpha language.*
 
 ## Get it
@@ -46,6 +50,8 @@ If Blood says that it refused `libLLVM.dylib`, it found an old LLVM for Intel. S
 | L | the list of stars |
 | E | the expansion planner |
 | N | the note of the selected star. Escape goes back to the map |
+| R | the route view, once there is a route |
+| O | the other stars in the route view |
 | V | the saved views |
 | Command-S | save this view |
 | [ and ] | radius down or up by 1 light year |

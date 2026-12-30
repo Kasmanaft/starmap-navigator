@@ -217,6 +217,7 @@ priv fn screen(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, w: f3
     v.row("body", ui.Box { w: .Fill, h: .Fixed { pt: map.h } }) { mut v =>
         starmap_navigator.map.view(s, t, map, mut v) { mut v =>
             gauge(s, t, map, mut v)
+            starmap_navigator.panels.route_view_on_map(s, t, map, mut v)
             if !side { starmap_navigator.panels.unfold(t, mut v) }
             starmap_navigator.panels.shelf_on_map(s, t, map, mut v)
         }
@@ -250,8 +251,8 @@ priv fn head(s: starmap_navigator.App, t: starmap_navigator.theme.Theme, wide: f
         v.row("title", ui.Box { w: .Hug }) { mut v => starmap_navigator.panels.words(mut v, "name", "STARMAP NAVIGATOR", if narrow { 26.0 } else { t.title_size }, t.face.title, t.title_ink) }
         v.row("centre", ui.Box { w: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
             starmap_navigator.panels.words(mut v, "what", "CENTRE", 14.0, t.face.plain, t.quiet)
-            starmap_navigator.panels.words(mut v, "name", starmap_navigator.panels.caps(t, starmap_navigator.panels.called(s, s.centre)), 14.0, t.face.plain, t.text)
-            if s.centre != s.sun { starmap_navigator.panels.travel_link(mut v, t, "home", "Back to the Sun", .Centre { star: s.sun }) }
+            starmap_navigator.panels.words(mut v, "name", starmap_navigator.panels.caps(t, starmap_navigator.frame.middle_name(s)), 14.0, t.face.plain, t.text)
+            if starmap_navigator.frame.is_away(s) { starmap_navigator.panels.travel_link(mut v, t, "home", "Back to the Sun", .Centre { star: s.sun }) }
         }
         v.row("shown", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
             if !narrow { starmap_navigator.panels.words(mut v, "what", "OBJECTS", 14.0, t.face.plain, t.quiet) }

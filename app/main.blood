@@ -81,6 +81,10 @@ pub enum Msg {
     TitleBar
     /// Hides stars that need more hops.
     UpTo { hops: f32 }
+    /// The map shows only the route and what is around it, or everything again.
+    RouteView
+    /// The other stars in the route view.
+    OtherStars
     /// Moves a long strip by some stops, up to `most`. Adds up, because several can come before the next frame.
     Strip { by: f32, most: f32 }
     Theme { id: starmap_navigator.theme.Id }
@@ -146,7 +150,11 @@ pub enum Tab { Facts, Neighbours, Notes }
 pub struct Drag { pub x: f32, pub y: f32, pub moved: f32 }
 
 @derive(Copy)
-pub struct Glide { pub from: math.Vec3, pub start_ns: u64 }
+pub struct Glide { pub from: math.Vec3, pub start_ns: u64, pub zoom: Option<Span> = .None, pub yaw: Option<Span> = .None, pub lean: Option<Span> = .None }
+
+/// A number on its way.
+@derive(Copy)
+pub struct Span { pub from: f32, pub to: f32 }
 
 /// A star and its distance from the centre.
 @derive(Copy)
@@ -232,6 +240,7 @@ pub struct App {
     pub planner: starmap_navigator.planner.Planner = starmap_navigator.planner.Planner {}
     /// The stops of the route on the map.
     pub way: Vec<u64> = []
+    pub frame: starmap_navigator.frame.Frame = starmap_navigator.frame.Frame {}
     pub drag: Option<Drag> = .None
     /// Stars to choose from, when a click could mean more than one.
     pub choices: Vec<u64> = []
@@ -267,19 +276,25 @@ pub fn start(move catalog: starmap_navigator.catalog.Catalog) -> App {
 pub fn distance(s: App, a: u64, b: u64) -> f32 { starmap_navigator.route.gap(s.marks[a].at, s.marks[b].at) }
 
 /// Inside this radius nothing is missing. Beyond it, part of the sphere is more than 100 light years from the Sun.
-pub fn complete_radius(s: App) -> f32 { DATA_ENDS - distance(s, s.sun, s.centre) }
+pub fn complete_radius(s: App) -> f32 { DATA_ENDS - starmap_navigator.route.gap(s.marks[s.sun].at, starmap_navigator.frame.middle(s)) }
 
 priv fn sort_from_centre(mut s: App) {
-    s.order.clear()
-    for i in 0..s.marks.len() { s.order.push(Far { star: i, ly: distance(s, s.centre, i) }) }
-    s.order.sort_by { (a: Far, b: Far) -> Ordering => if a.ly < b.ly { .Less } else if a.ly > b.ly { .Greater } else { a.star.cmp(b.star) } }
+    s.order = sorted_from(s, starmap_navigator.frame.middle(s))
     count(mut s)
 }
 
-/// Whether the filters and the reach slider let a star through.
+/// All stars, the nearest to this point first.
+priv fn sorted_from(s: App, at: math.Vec3) -> Vec<Far> {
+    let out: Vec<Far> = Vec.with_capacity(s.marks.len())
+    for i in 0..s.marks.len() { out.push(Far { star: i, ly: starmap_navigator.route.gap(at, s.marks[i].at) }) }
+    out.sort_by { (a: Far, b: Far) -> Ordering => if a.ly < b.ly { .Less } else if a.ly > b.ly { .Greater } else { a.star.cmp(b.star) } }
+    out
+}
+
+/// Whether the filters, the reach slider and the route view let a star through.
 pub fn passes(s: App, star: u64) -> bool {
     let m = s.marks[star]
-    s.filter.fits(m.group, m.planets, m.mild) && !starmap_navigator.travel.hides(s, star)
+    s.filter.fits(m.group, m.planets, m.mild) && !starmap_navigator.travel.hides(s, star) && !starmap_navigator.frame.hides(s, star)
 }
 
 priv fn count(mut s: App) {
@@ -289,7 +304,7 @@ priv fn count(mut s: App) {
     s.in_group = Vec.filled(starmap_navigator.filter.GROUPS, 0)
     for i in 0..s.inside {
         let m = s.marks[s.order[i].star]
-        if !s.filter.wants(m.planets, m.mild) || starmap_navigator.travel.hides(s, s.order[i].star) { continue }
+        if !s.filter.wants(m.planets, m.mild) || starmap_navigator.travel.hides(s, s.order[i].star) || starmap_navigator.frame.hides(s, s.order[i].star) { continue }
         s.in_group[m.group] += 1
         if s.filter.is_on(m.group) { s.shown += 1 }
     }
@@ -372,6 +387,23 @@ pub fn show_place(mut s: App, centre: u64, selected: u64, zoom: f32) {
     select(mut s, selected)
 }
 
+/// Shows the route as it was saved, at once and without turning the map. `.None` is the usual map.
+pub fn show_route(mut s: App, zoom: Option<f32>, others: bool) {
+    let wanted = zoom.is_some()
+    if wanted != s.frame.wanted || others != s.frame.others { s.unsaved = true }
+    s.frame.wanted = wanted
+    s.frame.others = others
+    let .Some(z) = zoom else { return }
+    let .Some(to) = s.travel.to else { return }
+    if s.planner.open { return }
+    s.frame.now = .Some(starmap_navigator.frame.Shown { from: s.travel.from, to, way: s.way.clone(), before: s.zoom })
+    s.zoom = std.f32.max(LEAST_RADIUS, std.f32.min(MOST_RADIUS, z))
+    s.radius = std.f32.round(s.zoom)
+    s.looking_at = starmap_navigator.frame.middle(s)
+    s.frame.lean = 1.0
+    sort_from_centre(mut s)
+}
+
 /// Turns the colours for hops on or off, and hides what needs more than `up_to` of them.
 pub fn show_reach(mut s: App, on: bool, up_to: Option<u64>) {
     s.travel.up_to = .None
@@ -393,7 +425,9 @@ priv fn look_for(mut s: App, text: str) {
     s.query = text.clone()
     s.searching = true
     s.row = 0
-    s.answer = starmap_navigator.search.find(s.index, s.catalog, s.order, text, RESULTS)
+    // The results show how far each star is from the centre, and the map may look at another place now.
+    let order = if starmap_navigator.frame.is_on(s) { sorted_from(s, s.marks[s.centre].at) } else { s.order.clone() }
+    s.answer = starmap_navigator.search.find(s.index, s.catalog, order, text, RESULTS)
     if starmap_navigator.search.fits(starmap_navigator.notes.plain(starmap_navigator.notes.text_of(s.book, "")), text) {
         // The last row, so it never hides the best star.
         if s.answer.found.len() == RESULTS { let _ = s.answer.found.pop() catch { NotFound { .. } => return } }
@@ -421,7 +455,7 @@ priv fn take(mut s: App, row: u64, mut cmds: ui.Cmds<Msg>) {
     let .Star { star } = s.answer.found[row].hit else { return }
     select(mut s, star)
     // Just enough to have it on the map.
-    let ly = distance(s, s.centre, star)
+    let ly = starmap_navigator.route.gap(starmap_navigator.frame.middle(s), s.marks[star].at)
     if ly > s.radius { set_radius(mut s, std.f32.ceil(ly)) }
     close_search(mut s, mut cmds)
 }
@@ -432,7 +466,67 @@ priv fn set_radius(mut s: App, ly: f32) {
     s.radius = std.f32.round(s.zoom)
     s.radius_typed = ""
     s.choices.clear()
+    // One who sets the radius doesn't want it to move on.
+    if s.glide is .Some(g) { s.glide = .Some(Glide { zoom: .None, ..g }) }
     count(mut s)
+}
+
+/// One who turns the map doesn't want it to turn by itself.
+priv fn hold(mut s: App) { if s.glide is .Some(g) { s.glide = .Some(Glide { yaw: .None, ..g }) } }
+
+/// Goes back to the usual map for good.
+priv fn leave_route(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    if !starmap_navigator.frame.is_on(s) { return }
+    s.frame.wanted = false
+    s.unsaved = true
+    follow_route(mut s, mut cmds)
+}
+
+/// Sets the map to the route when it is new or has other stops, and back when it is gone.
+priv fn follow_route(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    let to: Option<u64> = if s.frame.wanted && starmap_navigator.frame.has_route(s) { s.travel.to } else { .None }
+    let .Some(goal) = to else {
+        let .Some(f) = s.frame.now else { return }
+        let before = f.before
+        s.frame.now = .None
+        look_at(mut s, before, .None, mut cmds)
+        return
+    }
+    let from = s.travel.from
+    let before = s.zoom
+    let turn = true
+    if s.frame.now is .Some(f) {
+        let same = f.from == from && f.to == goal
+        if same && f.way == s.way { return }
+        before = f.before
+        // The other way round, or with other stops, it lies across the map already.
+        turn = !same && !(f.from == goal && f.to == from)
+    }
+    s.frame.now = .Some(starmap_navigator.frame.Shown { from, to: goal, way: s.way.clone(), before })
+    let zoom = starmap_navigator.frame.fit(s)
+    let yaw: Option<f32> = if turn { .Some(starmap_navigator.frame.across(s)) } else { .None }
+    look_at(mut s, zoom, yaw, mut cmds)
+}
+
+/// Lets the map glide to its middle, with this radius.
+priv fn look_at(mut s: App, zoom: f32, yaw: Option<f32>, mut cmds: ui.Cmds<Msg>) {
+    s.choices.clear()
+    s.radius_typed = ""
+    let goal = std.f32.max(LEAST_RADIUS, std.f32.min(MOST_RADIUS, zoom))
+    s.radius = std.f32.round(goal)
+    sort_from_centre(mut s)
+    let lean: f32 = if starmap_navigator.frame.is_on(s) { 1.0 } else { 0.0 }
+    if s.still {
+        s.looking_at = starmap_navigator.frame.middle(s)
+        s.zoom = goal
+        s.yaw = yaw ?? s.yaw
+        s.frame.lean = lean
+        s.glide = .None
+        return
+    }
+    if s.glide.is_none() { cmds.send(.Tick) }
+    let turning: Option<Span> = if yaw is .Some(y) { .Some(Span { from: s.yaw, to: y }) } else { .None }
+    s.glide = .Some(Glide { from: s.looking_at, start_ns: s.now_ns, zoom: .Some(Span { from: s.zoom, to: goal }), yaw: turning, lean: .Some(Span { from: s.frame.lean, to: lean }) })
 }
 
 priv fn set_centre(mut s: App, star: u64, mut cmds: ui.Cmds<Msg>) {
@@ -446,26 +540,45 @@ priv fn set_centre(mut s: App, star: u64, mut cmds: ui.Cmds<Msg>) {
         return
     }
     if s.glide.is_none() { cmds.send(.Tick) }
-    s.glide = .Some(Glide { from: s.looking_at, start_ns: s.now_ns })
+    // On its way back from a route, the radius still has to arrive.
+    let zoom: Option<Span> = .None
+    let lean: Option<Span> = .None
+    if s.glide is .Some(g) {
+        if g.zoom is .Some(z) { zoom = .Some(Span { from: s.zoom, to: z.to }) }
+        if g.lean is .Some(l) { lean = .Some(Span { from: s.frame.lean, to: l.to }) }
+    }
+    s.glide = .Some(Glide { from: s.looking_at, start_ns: s.now_ns, zoom, lean })
 }
 
 /// Fast at first, slow at the end.
 priv fn step(mut s: App, mut cmds: ui.Cmds<Msg>) {
     let .Some(g) = s.glide else { return }
-    let goal = s.marks[s.centre].at
+    let goal = starmap_navigator.frame.middle(s)
     let passed = if s.now_ns > g.start_ns { s.now_ns - g.start_ns } else { 0 }
     if passed >= GLIDE_NS {
         s.looking_at = goal
+        if g.zoom is .Some(z) { s.zoom = z.to }
+        if g.yaw is .Some(y) { s.yaw = y.to }
+        if g.lean is .Some(l) { s.frame.lean = l.to }
         s.glide = .None
         return
     }
     let left = 1.0 - passed.to_f32() / GLIDE_NS.to_f32()
     let k = 1.0 - left * left * left
     s.looking_at = math.Vec3.new(g.from.x + (goal.x - g.from.x) * k, g.from.y + (goal.y - g.from.y) * k, g.from.z + (goal.z - g.from.z) * k)
+    if g.zoom is .Some(z) { s.zoom = z.from + (z.to - z.from) * k }
+    if g.yaw is .Some(y) { s.yaw = y.from + (y.to - y.from) * k }
+    if g.lean is .Some(l) { s.frame.lean = l.from + (l.to - l.from) * k }
     cmds.after(std.time.millis(8), .Tick)
 }
 
 pub fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    handle(mut s, move msg, mut cmds)
+    // Many things can change the route, so this looks after each of them.
+    follow_route(mut s, mut cmds)
+}
+
+priv fn handle(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match msg {
         .Down { x, y, clicks, room } => {
             close_search(mut s, mut cmds)
@@ -479,6 +592,7 @@ pub fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 let found = starmap_navigator.map.hit(s, x, y, room)
                 if found.len() > 0 {
                     select(mut s, found[0])
+                    leave_route(mut s, mut cmds)
                     set_centre(mut s, found[0], mut cmds)
                 }
                 return
@@ -497,6 +611,7 @@ pub fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.drag = .Some(Drag { x, y, moved })
             if moved > 4.0 {
                 s.choices.clear()
+                hold(mut s)
                 s.yaw += dx * 0.006
                 s.pitch = std.f32.max(-starmap_navigator.sky.STEEPEST, std.f32.min(starmap_navigator.sky.STEEPEST, s.pitch + dy * 0.006))
                 s.names = starmap_navigator.map.names(s, room)
@@ -524,7 +639,10 @@ pub fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.names = starmap_navigator.map.names(s, room)
         }
         .Radius { ly } => set_radius(mut s, ly)
-        .Centre { star } => set_centre(mut s, star, mut cmds)
+        .Centre { star } => {
+            leave_route(mut s, mut cmds)
+            set_centre(mut s, star, mut cmds)
+        }
         .Pick { star } => select(mut s, star)
         .CloseChoices => s.choices.clear()
         .Tick => step(mut s, mut cmds)
@@ -649,6 +767,16 @@ pub fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Grow => starmap_navigator.planner.work(mut s, mut cmds)
         .Pass => starmap_navigator.planner.pass(mut s, mut cmds)
         .TitleBar => s.title_clicked = true
+        .RouteView => if starmap_navigator.frame.has_route(s) {
+            s.frame.wanted = !s.frame.wanted
+            s.unsaved = true
+        }
+        .OtherStars => if starmap_navigator.frame.is_on(s) {
+            s.frame.others = !s.frame.others
+            s.unsaved = true
+            s.choices.clear()
+            count(mut s)
+        }
         .UpTo { hops } => if s.travel.reach is .Some(r) {
             let n = std.f32.max(1.0, std.f32.round(hops)).to_u64()
             s.travel.up_to = if n >= r.fresh.len() { .None } else { .Some(n) }
@@ -695,6 +823,7 @@ pub fn on(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Fold => s.folded = !s.folded
         .Turn { yaw, pitch } => {
             s.choices.clear()
+            hold(mut s)
             s.yaw += yaw
             s.pitch = std.f32.max(-starmap_navigator.sky.STEEPEST, std.f32.min(starmap_navigator.sky.STEEPEST, s.pitch + pitch))
         }
@@ -822,6 +951,8 @@ pub fn draw(s: App, mut v: ui.View<Msg>) {
     v.key(.Up, ui.Mods {}, .Turn { yaw: 0.0, pitch: -TURN_STEP })
     v.key(.Down, ui.Mods {}, .Turn { yaw: 0.0, pitch: TURN_STEP })
     if s.chosen.is_some() { v.key(ui.KeyIn.Char { ch: 'c' }, ui.Mods { cmd: true }, .CopyFact) }
+    if starmap_navigator.frame.has_route(s) { v.key(ui.KeyIn.Char { ch: 'r' }, ui.Mods {}, .RouteView) }
+    if starmap_navigator.frame.is_on(s) { v.key(ui.KeyIn.Char { ch: 'o' }, ui.Mods {}, .OtherStars) }
     v.key(ui.KeyIn.Char { ch: 'n' }, ui.Mods {}, .WriteNote)
     v.key(ui.KeyIn.Char { ch: 'v' }, ui.Mods {}, .Shelf { open: !s.shelf.open })
     v.key(ui.KeyIn.Char { ch: 's' }, ui.Mods { cmd: true }, .SaveView)
@@ -1032,6 +1163,8 @@ pub fn main() -> u8 {
             let kept = starmap_navigator.store.open(store)
             for i in 0..kept.shapes.len() { s.shapes_in[i] = kept.shapes[i] }
             s.shapes = s.shapes_in[0]
+            s.frame.wanted = kept.route_view
+            s.frame.others = kept.others
             set_theme(mut s, kept.theme)
             s.unsaved = false
         }
@@ -1110,7 +1243,7 @@ pub fn main() -> u8 {
                 }
                 if s.unsaved {
                     Mac.show_theme(starmap_navigator.theme.number(s.theme).to_u32() + 1u32)
-                    if !store.is_empty() { starmap_navigator.store.save(store, starmap_navigator.store.Kept { theme: s.theme, shapes: s.shapes_in.clone() }) }
+                    if !store.is_empty() { starmap_navigator.store.save(store, starmap_navigator.store.Kept { theme: s.theme, shapes: s.shapes_in.clone(), route_view: s.frame.wanted, others: s.frame.others }) }
                     s.unsaved = false
                 }
                 ask_editor(mut s, mut cmds)

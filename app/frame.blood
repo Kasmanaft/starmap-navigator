@@ -1,0 +1,81 @@
+/// The route view: the map looks at the middle of the route, and what lies farther away than the route is left out.
+/// The centre star stays what distances are measured from. Only the picture changes.
+namespace starmap_navigator.frame
+
+/// The radius reaches this much farther than the farthest stop.
+const AIR: f32 = 1.08
+
+pub struct Frame {
+    /// The switch. Without a route it waits for the next one.
+    pub wanted: bool = false
+    /// The other stars inside the radius stay on the map, but dim.
+    pub others: bool = true
+    /// What the map shows now. `.None` while it is the usual map.
+    pub now: Option<Shown> = .None
+    /// How far the map is on its way between the usual picture, 0, and the route view, 1.
+    pub lean: f32 = 0.0
+}
+
+/// The route that the map is set to, and the radius of the usual map, which comes back later.
+pub struct Shown { pub from: u64, pub to: u64, pub way: Vec<u64>, pub before: f32 }
+
+pub fn is_on(s: starmap_navigator.App) -> bool { s.frame.now.is_some() }
+
+/// Whether there is a route that the switches could be about.
+pub fn has_route(s: starmap_navigator.App) -> bool { s.travel.to.is_some() && !s.planner.open }
+
+/// A stop of the route, or one of its ends when there is no way between them.
+pub fn is_stop(s: starmap_navigator.App, star: u64) -> bool {
+    let .Some(f) = s.frame.now else { return false }
+    star == f.from || star == f.to || f.way.contains(star)
+}
+
+/// Whether the second switch hides this star.
+pub fn hides(s: starmap_navigator.App, star: u64) -> bool { is_on(s) && !s.frame.others && !is_stop(s, star) }
+
+/// The point that the map looks at when it doesn't move.
+pub fn middle(s: starmap_navigator.App) -> math.Vec3 {
+    let .Some(f) = s.frame.now else { return s.marks[s.centre].at }
+    let (a, b) = (s.marks[f.from].at, s.marks[f.to].at)
+    math.Vec3.new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5, (a.z + b.z) * 0.5)
+}
+
+/// What the middle of the map is called.
+pub fn middle_name(s: starmap_navigator.App) -> str { if is_on(s) { "the route" } else { starmap_navigator.panels.called(s, s.centre) } }
+
+/// Whether the way back to the Sun makes sense. In the route view, the switch leads back.
+pub fn is_away(s: starmap_navigator.App) -> bool { !is_on(s) && s.centre != s.sun }
+
+/// The radius that holds both ends and all stops. The middle stays the same while someone tries other hops.
+pub fn fit(s: starmap_navigator.App) -> f32 {
+    let .Some(f) = s.frame.now else { return s.zoom }
+    let at = middle(s)
+    let far = starmap_navigator.route.gap(at, s.marks[f.to].at)
+    for i in 0..f.way.len() { far = std.f32.max(far, starmap_navigator.route.gap(at, s.marks[f.way[i]].at)) }
+    std.f32.ceil(far * AIR)
+}
+
+/// Where the map has its middle in the route view. It makes room for the switches, so they never cover a stop.
+pub fn place(s: starmap_navigator.App, p: starmap_navigator.sky.Place, map: ui.Size) -> starmap_navigator.sky.Place {
+    if s.frame.lean <= 0.0 || s.theme == .Dial { return p }
+    let y = starmap_navigator.theme.corner(s.theme, map).1
+    let (top, low) = (p.y - p.reach, p.y + p.reach)
+    if y > map.h * 0.5 { low = std.f32.min(low, y - ROOM) } else { top = std.f32.max(top, y + SWITCH + ROOM) }
+    let reach = (low - top) * 0.5
+    let k = s.frame.lean
+    starmap_navigator.sky.Place { y: p.y + (top + reach - p.y) * k, reach: p.reach + (reach - p.reach) * k, ..p }
+}
+
+/// How high the switches are, and the air around them.
+pub const SWITCH: f32 = 36.0
+const ROOM: f32 = 6.0
+
+/// The turn that lays the route across the map, from the left to the right.
+pub fn across(s: starmap_navigator.App) -> f32 {
+    let .Some(f) = s.frame.now else { return s.yaw }
+    let (a, b) = (s.marks[f.from].at, s.marks[f.to].at)
+    let yaw = 0.0 - std.f32.atan2(b.y - a.y, b.x - a.x)
+    // The short way round.
+    let round = starmap_navigator.sky.TURN
+    yaw + std.f32.round((s.yaw - yaw) / round) * round
+}

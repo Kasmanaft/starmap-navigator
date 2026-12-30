@@ -8,11 +8,14 @@ pub struct Kept {
     pub theme: starmap_navigator.theme.Id
     /// For each theme, in the order of the menu.
     pub shapes: Vec<bool>
+    /// The two switches of the route view.
+    pub route_view: bool = false
+    pub others: bool = true
 }
 
 /// The file. Themes are written with their names, so their order can change later.
 @derive(std.Json)
-struct File { version: u32, theme: str, shapes: Vec<str> }
+struct File { version: u32, theme: str, shapes: Vec<str>, route_view: Option<bool>, other_stars: Option<bool> }
 
 pub fn fresh() -> Kept {
     Kept { theme: .Bridge, shapes: [starmap_navigator.theme.of(id).shapes for id in starmap_navigator.theme.all()] }
@@ -22,7 +25,7 @@ pub fn write(k: Kept) -> str {
     let all = starmap_navigator.theme.all()
     let shapes: Vec<str> = []
     for i in 0..all.len() { if k.shapes[i] { shapes.push(starmap_navigator.theme.name(all[i])) } }
-    std.json.encode(File { version: VERSION, theme: starmap_navigator.theme.name(k.theme), shapes })
+    std.json.encode(File { version: VERSION, theme: starmap_navigator.theme.name(k.theme), shapes, route_view: .Some(k.route_view), other_stars: .Some(k.others) })
 }
 
 /// `.None` when this is no file of ours, or from a newer version of the app.
@@ -40,7 +43,7 @@ pub fn read(text: str) -> Option<Kept> {
         shapes.push(on)
     }
     let .Some(id) = theme else { return .None }
-    .Some(Kept { theme: id, shapes })
+    .Some(Kept { theme: id, shapes, route_view: f.route_view ?? false, others: f.other_stars ?? true })
 }
 
 /// Reads the settings. A file that makes no sense is kept as `state-broken.json`, and the app starts fresh.

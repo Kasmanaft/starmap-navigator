@@ -19,9 +19,9 @@ pub fn width(letters: [f32], text: str, size: f32) -> f32 {
 }
 
 /// A star that would like a name. The most important ones come first. `tall` is the height of the name with a little air,
-/// and `far` how far beside the star it begins.
+/// and `far` how far beside the star it begins. A `close` one rather goes without its name than far away from its star.
 @derive(Copy)
-pub struct Wish { pub star: u64, pub x: f32, pub y: f32, pub w: f32, pub always: bool, pub tall: f32 = 17.0, pub far: f32 = 12.0 }
+pub struct Wish { pub star: u64, pub x: f32, pub y: f32, pub w: f32, pub always: bool, pub tall: f32 = 17.0, pub far: f32 = 12.0, pub close: bool = false }
 
 /// A name that has its place. `slot` says on which side of the star it is.
 @derive(Copy)
@@ -77,7 +77,7 @@ pub fn place(wishes: [Wish], last: [Label], taken: [ui.Rect], area: ui.Rect, mos
     for i in 0..wishes.len() {
         let q = wishes[i]
         if out.len() >= most && !q.always { continue }
-        let slots = if q.always { MORE_SIDES + FAR_PLACES } else { SIDES }
+        let slots = if !q.always { SIDES } else if q.close { MORE_SIDES } else { MORE_SIDES + FAR_PLACES }
         let hit: Option<u64> = .None
         for k in 0..last.len() {
             if last[k].star == q.star && last[k].slot < slots && free(spot(q, last[k].slot), boxes, area) { hit = .Some(last[k].slot) }

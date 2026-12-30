@@ -1,0 +1,273 @@
+/// The route view: what it shows, that it follows the route, and that the usual map comes back.
+namespace starmap_navigator
+
+/// The route to TRAPPIST-1 with hops of at most 8 light years, and the whole map around it.
+priv fn framed() -> App needs { std.sys.Fs, std.sys.Stdio } {
+    let s = journey()
+    do_it(mut s, .Hop { ly: 8.0 })
+    do_it(mut s, .Radius { ly: 50.0 })
+    do_it(mut s, .RouteView)
+    s
+}
+
+priv fn drawn(s: App) -> Vec<starmap_navigator.map.Spot> {
+    let size = ui.Size { w: 900.0, h: 700.0 }
+    starmap_navigator.map.spots(s, starmap_navigator.sky.turned(starmap_navigator.map.eye(s), starmap_navigator.theme.place(s, size)), size.w, size.h)
+}
+
+test "the route view shows all stops, puts the route across the map, and leaves out what is farther away" {
+    provide { std.sys.Host } {
+        let s = framed()
+        assert starmap_navigator.frame.is_on(s) && s.way.len() == 11
+        // The middle lies between both ends, and every stop is inside the radius.
+        let mid = starmap_navigator.frame.middle(s)
+        let to = s.travel.to ?? 0
+        assert std.f32.abs(starmap_navigator.route.gap(mid, s.marks[s.sun].at) - starmap_navigator.route.gap(mid, s.marks[to].at)) < 0.001
+        let far: f32 = 0.0
+        for i in 0..s.way.len() { far = std.f32.max(far, starmap_navigator.route.gap(mid, s.marks[s.way[i]].at)) }
+        assert far <= s.radius && s.radius < far * 1.08 + 1.01 && s.radius < 26.0
+        let all = drawn(s)
+        let stops: u64 = 0
+        for i in 0..all.len() {
+            assert starmap_navigator.route.gap(mid, s.marks[all[i].star].at) <= s.radius
+            assert all[i].dim == !s.way.contains(all[i].star)
+            if !all[i].dim { stops += 1 }
+        }
+        assert stops == 11 && all.len() == s.shown && s.shown == s.inside && s.inside > 90 && s.inside < 140
+        // From the left to the right, and neither end is nearer to the eye because of the turn.
+        let view = starmap_navigator.sky.turned(starmap_navigator.map.eye(s), starmap_navigator.sky.middle(900.0, 700.0))
+        let (a, b) = (view.dot(s.marks[s.sun].at), view.dot(s.marks[to].at))
+        assert a.x < 450.0 && b.x > 450.0
+        // Both ends are the same way from the middle.
+        assert std.f32.abs(starmap_navigator.frame.across(s) - s.yaw) < 0.001
+    }
+}
+
+test "without the other stars, only the route is left, in the count and in the list too" {
+    provide { std.sys.Host } {
+        let s = framed()
+        set_theme(mut s, .Chart)
+        let around = s.inside
+        do_it(mut s, .OtherStars)
+        assert drawn(s).len() == 11 && s.shown == 11 && s.inside == around && s.list.rows.len() == 11
+        // The list still counts from the Sun, so it begins with it.
+        assert s.list.rows[0] == s.sun && s.list.rows[10] == (s.travel.to ?? 0)
+        // Another star that is selected stays visible.
+        let other = starmap_navigator.catalog.index_of(s.catalog.stars, "Tau Ceti") ?? 0
+        assert !s.way.contains(other)
+        do_it(mut s, .Pick { star: other })
+        assert drawn(s).len() == 12
+        do_it(mut s, .OtherStars)
+        assert s.shown == around
+    }
+}
+
+test "the route view follows the route and doesn't jump when only the stops change" {
+    provide { std.sys.Host } {
+        let s = framed()
+        let mid = s.looking_at
+        let yaw = s.yaw
+        let way = s.way.clone()
+        for ly in [7.0f32, 9.0, 12.0, 20.0, 30.0] {
+            do_it(mut s, .Hop { ly })
+            assert s.looking_at == mid && s.yaw == yaw && starmap_navigator.frame.is_on(s)
+            for i in 0..s.way.len() { assert starmap_navigator.route.gap(mid, s.marks[s.way[i]].at) <= s.radius }
+        }
+        assert s.way != way
+        // One's own radius stays while the route is the same.
+        do_it(mut s, .Radius { ly: 40.0 })
+        do_it(mut s, .Speed { step: 5.0 })
+        assert s.radius == 40.0
+        do_it(mut s, .TurnBack)
+        assert s.looking_at == mid && s.yaw == yaw && s.radius < 26.0
+        // When no way leads there, both ends stay on the map.
+        do_it(mut s, .Hop { ly: 4.0 })
+        assert s.way.is_empty() && starmap_navigator.frame.is_on(s)
+        do_it(mut s, .OtherStars)
+        assert drawn(s).len() == 2
+    }
+}
+
+test "the usual map comes back as it was: with the switch, another centre, the expansion, or without a route" {
+    provide { std.sys.Host } {
+        let s = framed()
+        do_it(mut s, .RouteView)
+        assert !starmap_navigator.frame.is_on(s) && s.radius == 50.0 && s.zoom == 50.0 && s.looking_at == s.marks[s.sun].at && s.centre == s.sun
+        assert s.inside == 1382 && s.frame.lean == 0.0
+        do_it(mut s, .RouteView)
+        do_it(mut s, .Expansion { on: true })
+        assert !starmap_navigator.frame.is_on(s) && s.radius == 50.0 && s.frame.wanted
+        do_it(mut s, .Expansion { on: false })
+        assert starmap_navigator.frame.is_on(s)
+        do_it(mut s, .NoRoute)
+        assert !starmap_navigator.frame.is_on(s) && s.radius == 50.0 && s.frame.wanted
+        // The switch waits for the next route.
+        let star = starmap_navigator.catalog.index_of(s.catalog.stars, "Tau Ceti") ?? 0
+        do_it(mut s, .RouteHere { star })
+        assert starmap_navigator.frame.is_on(s) && s.radius < 13.0
+        do_it(mut s, .Centre { star })
+        assert !starmap_navigator.frame.is_on(s) && !s.frame.wanted && s.centre == star && s.looking_at == s.marks[star].at && s.radius == 50.0
+        // Without a route there is nothing to switch.
+        do_it(mut s, .NoRoute)
+        do_it(mut s, .RouteView)
+        assert !s.frame.wanted
+    }
+}
+
+test "the map glides into the route view and back, also when it is interrupted" {
+    provide { std.sys.Host } {
+        let s = framed()
+        do_it(mut s, .RouteView)
+        s.still = false
+        s.now_ns = 1000000000
+        let yaw = s.yaw - 1.0
+        s.yaw = yaw
+        do_it(mut s, .RouteView)
+        assert s.zoom == 50.0 && s.radius < 26.0
+        s.now_ns += 250000000
+        do_it(mut s, .Tick)
+        assert s.zoom < 50.0 && s.zoom > s.radius && s.yaw > yaw && s.frame.lean > 0.0 && s.frame.lean < 1.0
+        s.now_ns += 300000000
+        do_it(mut s, .Tick)
+        assert s.glide.is_none() && s.zoom == s.radius && s.frame.lean == 1.0 && s.looking_at == starmap_navigator.frame.middle(s) && std.f32.abs(s.yaw - yaw - 1.0) < 0.001
+        // Straight to another centre while it is on its way back.
+        let star = starmap_navigator.catalog.index_of(s.catalog.stars, "Tau Ceti") ?? 0
+        do_it(mut s, .Centre { star })
+        s.now_ns += 600000000
+        do_it(mut s, .Tick)
+        assert s.glide.is_none() && s.zoom == 50.0 && s.frame.lean == 0.0 && s.looking_at == s.marks[star].at
+        // One who scrolls or turns takes over.
+        do_it(mut s, .RouteView)
+        do_it(mut s, .Radius { ly: 33.0 })
+        do_it(mut s, .Turn { yaw: 0.5, pitch: 0.0 })
+        let turned = s.yaw
+        s.now_ns += 600000000
+        do_it(mut s, .Tick)
+        assert s.zoom == 33.0 && s.yaw == turned && s.frame.lean == 1.0
+    }
+}
+
+test "a click finds a stop before the dim stars around it, and a double click centres it on the usual map" {
+    provide { std.sys.Host } {
+        let s = framed()
+        let size = ui.Size { w: 900.0, h: 700.0 }
+        let all = drawn(s)
+        for i in 0..all.len() {
+            if all[i].dim { continue }
+            let found = starmap_navigator.map.hit(s, all[i].x, all[i].y, size)
+            assert found.len() == 1 && found[0] == all[i].star
+        }
+        for i in 0..all.len() {
+            if all[i].star != s.way[4] { continue }
+            do_it(mut s, .Down { x: all[i].x, y: all[i].y, clicks: 2, room: size })
+            assert s.selected == all[i].star && s.centre == all[i].star && !starmap_navigator.frame.is_on(s) && s.radius == 50.0
+            break
+        }
+    }
+}
+
+test "names keep clear of the route and stay close to their star, in every theme" {
+    provide { std.sys.Host } {
+        for id in starmap_navigator.theme.all() { for size in [ui.Size { w: 520.0, h: 470.0 }, ui.Size { w: 850.0, h: 660.0 }] {
+            let s = framed()
+            set_theme(mut s, id)
+            let map = if id == .Dial { ui.Size { w: size.w + 580.0, h: size.h + 250.0 } } else { size }
+            let named = starmap_navigator.map.names(s, map)
+            let t = starmap_navigator.sky.turned(starmap_navigator.map.eye(s), starmap_navigator.theme.place(s, map))
+            assert named.len() >= 7
+            for i in 0..named.len() {
+                assert s.way.contains(named[i].star)
+                let d = t.dot(s.marks[named[i].star].at)
+                let r = named[i].at
+                let dx = std.f32.max(0.0, std.f32.max(r.x - d.x, d.x - r.x - r.w))
+                let dy = std.f32.max(0.0, std.f32.max(r.y - d.y, d.y - r.y - r.h))
+                assert named[i].star == s.selected || dx * dx + dy * dy < 45.0 * 45.0
+                // No line runs through it.
+                for k in 1..s.way.len() {
+                    let (a, b) = (t.dot(s.marks[s.way[k - 1]].at), t.dot(s.marks[s.way[k]].at))
+                    for n in 0..=100u64 {
+                        let q = n.to_f32() / 100.0
+                        let (x, y) = (a.x + (b.x - a.x) * q, a.y + (b.y - a.y) * q)
+                        assert !(x > r.x + 2.0 && x < r.x + r.w - 2.0 && y > r.y + 2.0 && y < r.y + r.h - 2.0)
+                    }
+                }
+            }
+            // The switches lie on no stop, from whichever side one looks.
+            if starmap_navigator.panels.route_view_at(s, map) is .Some(place) {
+                for turn in 0..24u64 {
+                    s.yaw = turn.to_f32() * 0.2618
+                    let view = starmap_navigator.sky.turned(starmap_navigator.map.eye(s), starmap_navigator.theme.place(s, map))
+                    for i in 0..s.way.len() { let d = view.dot(s.marks[s.way[i]].at); assert !starmap_navigator.labels.touch(ui.Rect.new(d.x - 4.0, d.y - 4.0, 8.0, 8.0), place) }
+                }
+            }
+        } }
+    }
+}
+
+test "both switches have names, work with the keyboard, and only show when they make sense, in every theme" {
+    provide { std.sys.Host } {
+        for id in starmap_navigator.theme.all() { for size in [ui.Size { w: 1100.0, h: 720.0 }, ui.Size { w: 1440.0, h: 900.0 }] {
+            let s = journey()
+            s.window = size
+            set_theme(mut s, id)
+            assert use_it(mut s, "Other stars") != ""
+            assert use_it(mut s, "Route view") == "" && starmap_navigator.frame.is_on(s)
+            assert check_controls(mut s, size) == ""
+            assert use_it(mut s, "Other stars") == "" && !s.frame.others
+            stroke(mut s, ui.KeyIn.Char { ch: 'o' }, ui.Mods {})
+            assert s.frame.others
+            assert control(seen(s, size), "Back to the Sun").is_none()
+            stroke(mut s, ui.KeyIn.Char { ch: 'r' }, ui.Mods {})
+            assert !starmap_navigator.frame.is_on(s)
+            do_it(mut s, .NoRoute)
+            assert use_it(mut s, "Route view") != ""
+        } }
+    }
+}
+
+test "a saved view keeps the route view, and views from older versions open as before" {
+    provide { std.sys.Host, std.os.Libc } {
+        let place = folder()?
+        defer sweep(place)
+        let s = framed()
+        do_it(mut s, .OtherStars)
+        do_it(mut s, .Radius { ly: 30.0 })
+        do_it(mut s, .Turn { yaw: 0.4, pitch: 0.1 })
+        let (yaw, pitch) = (s.yaw, s.pitch)
+        do_it(mut s, .SaveView)
+        do_it(mut s, .Named { keep: false })
+        assert s.shelf.all[0].name == "Sun to TRAPPIST-1, route view"
+        do_it(mut s, .RouteView)
+        do_it(mut s, .Turn { yaw: 1.0, pitch: 0.0 })
+        do_it(mut s, .SaveView)
+        do_it(mut s, .Named { keep: false })
+        starmap_navigator.store.save_views(place, s.shelf.all)?
+        let read = starmap_navigator.store.open_views(place)
+        assert read.len() == 2
+        do_it(mut s, .NoRoute)
+        s.shelf.all = move read
+        do_it(mut s, .OpenView { view: 1 })
+        assert starmap_navigator.frame.is_on(s) && !s.frame.others && s.radius == 30.0 && s.yaw == yaw && s.pitch == pitch && s.shown == 11
+        // The radius of the usual map comes back too.
+        do_it(mut s, .RouteView)
+        assert s.radius == 50.0
+        do_it(mut s, .RouteView)
+        do_it(mut s, .OpenView { view: 0 })
+        assert !starmap_navigator.frame.is_on(s) && !s.frame.wanted && s.radius == 50.0 && s.yaw == yaw + 1.0
+        // A file without the new fields.
+        let text = std.sys.Fs.read_text("$place/views.json")?
+        let old: Vec<str> = []
+        let lines = std.text.split(text, "\n")
+        for i in 0..lines.len() {
+            if lines[i].contains("\"framed\"") || lines[i].contains("\"others\"") { continue }
+            old.push(if i + 1 < lines.len() && lines[i + 1].contains("\"framed\"") { "${lines[i][0..lines[i].len() - 1]}" } else { lines[i].clone() })
+        }
+        let plain = std.text.join(old, "\n")
+        assert plain.len() < text.len() && !plain.contains("framed")
+        std.sys.Fs.write("$place/views.json", std.bytes.of_str(plain))?
+        s.shelf.all = starmap_navigator.store.open_views(place)
+        assert s.shelf.all.len() == 2
+        do_it(mut s, .OpenView { view: 1 })
+        assert !starmap_navigator.frame.is_on(s) && s.radius == 50.0 && s.travel.to.is_some()
+    }
+}
